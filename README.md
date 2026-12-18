@@ -1,157 +1,158 @@
 # PBI Monitor MCP (`pbi-monitor-reader`)
 
-Read-only Power BI refresh monitor exposed over MCP stdio: Fabric inventory and
-upstream probes, structural Knowledge Graph, append-only Incident Memory,
-remediation playbooks, and the `pbi-refresh-triage` and `pbi-workspace-capabilities`
-skills.
+Monitor read-only de refreshes de Power BI por MCP stdio: inventario de Fabric,
+probes de fuentes (SQL `historico_magallanes`, Synapse `ondemand`, Excel en
+SharePoint vía Graph), Knowledge Graph de impacto, Incident Memory append-only,
+playbooks de remediación y las skills `pbi-refresh-triage` / `pbi-workspace-capabilities`.
 
-_Leer en español: [README.es.md](README.es.md)._
+Monitorea los modelos publicados en `reportes.magallanes@aquachile.com` (4
+workspaces, 40 datasets, 199 fuentes). Detecta fallas, clasifica causa raíz,
+prepara fixes locales y deja la confirmación siempre en manos humanas.
 
-Monitors semantic models published under `reportes.magallanes@aquachile.com`.
-When a refresh fails or a dataset goes stale it classifies root cause, stages
-safe local fix proposals, records pending incidents, and lets agents measure
-blast radius and pivot to `innova-reader` or `synapse-reader` for upstream
-evidence.
+_English: [README.en.md](README.en.md)._
 
-## Safety
+## Arquitectura
 
-- Never triggers Power BI refreshes or publishes models.
-- Never edits production data sources or live TMDL definitions.
-- Never stores secrets, credentials, account keys, or tokens.
-- Incident memory and playbooks are append-only SQLite with `BEFORE UPDATE` /
-  `BEFORE DELETE` abort triggers; confirmed/rejected revisions require
-  `decided_by = 'human'`, `cause_code`, and `resolution_code`.
-- Live upstream probes require `PBI_LIVE_PROBES=1`.
-- Incident-memory / playbook writes require `PBI_MEMORY_WRITE=1`.
+```mermaid
+flowchart LR
+  subgraph Fabric["Power BI / Fabric Service"]
+    WS["4 workspaces<br/>40 datasets"]
+    RF["Refresh history<br/>+ errores"]
+  end
+  subgraph Fuentes["Fuentes reales"]
+    SQL["SQL historico_magallanes<br/>via innova-reader"]
+    SYN["Synapse ondemand<br/>via synapse-reader"]
+    XLS["Excel SharePoint<br/>Microsoft Graph"]
+  end
 
-## Runtime layout (`~/.pbi-monitor-mcp/`, outside git)
+  subgraph PBI["pbi-monitor-reader"]
+    COL["Colector read-only<br/>-> inventory + TMDL"]
+    DET["Detect + Clasificar<br/>cause_code"]
+    PRB["Probes read-only<br/>schema / freshness / celdas"]
+    INC["Incident Store<br/>SQLite append-only"]
+    KG["Knowledge Graph<br/>blast radius"]
+    MEM["Incident Memory<br/>+ Playbooks"]
+    SRV["16 tools MCP"]
+  end
 
-```text
-~/.pbi-monitor-mcp/
-  graph/current.json -> pbi-graph-v1-<hash>.sqlite
-  memory/pbi_memory.db            # incident_case_revisions + pbi_incident_details + playbooks
-  state/fabric_inventory.json
-  state/definitions/
-  state/probes/
-  state/fixes/
-  state/cache/
-  incidents/INDEX.md + <case_id>.md
+  WS --> COL
+  RF --> COL
+  COL --> DET
+  DET --> PRB
+  PRB --> SQL
+  PRB --> SYN
+  PRB --> XLS
+  DET --> INC
+  COL --> KG
+  PRB --> KG
+  INC --> SRV
+  KG --> SRV
+  MEM --> SRV
+  SRV --> MEM
 ```
 
-Override the root with `PBI_MONITOR_HOME` (or legacy `PBIMON_ROOT`). Other
-env vars: `PBI_GRAPH_DB`, `PBI_MEMORY_DB`, `PBI_MEMORY_WRITE`, `PBI_LIVE_PROBES`,
-`PBI_WRITE_PROBE`, `PBI_FAB_CMD`, `PBI_GRAPH_BUILD`.
+## Flujo de triage (con agentes)
 
-## MCP tools (16)
+```mermaid
+flowchart TD
+  A["pbi_refresh_failures"] --> B["pbi_dataset_360<br/>error, schedule, fuentes"]
+  B --> C["pbi_graph_impact<br/>radio de impacto"]
+  C --> D{"Tipo de causa"}
+  D -->|"SQL historico"| E["innova-reader"]
+  D -->|"Synapse ondemand"| F["synapse-reader"]
+  D -->|"Excel SharePoint"| G["pbi_probe_dataset<br/>o pbi_excel_access"]
+  D -->|"Gateway / creds"| H["playbook<br/>gateway_credentials"]
+  E --> I["pbi_memory_search<br/>+ pbi_playbook_search"]
+  F --> I
+  G --> I
+  H --> I
+  I --> J["Propuesta de fix<br/>en staging local"]
+  J --> K{"Humano confirma?"}
+  K -->|"si"| L["pbi_memory_record<br/>status=confirmed<br/>decided_by=human"]
+  K -->|"no"| M["se deja pending / rejected"]
+```
 
-| Tool | Purpose |
+## Camino de escritura por workspace
+
+```mermaid
+flowchart LR
+  A["pbi_workspace_capabilities"] --> B{"isOnDedicatedCapacity<br/>y rol Admin/Member/Contributor?"}
+  B -->|"si"| C["update_definition_supported=true<br/>POST semanticModels/updateDefinition<br/>48 refresh/dia"]
+  B -->|"no"| D["desktop_publish<br/>8 refresh/dia (Pro)"]
+  E["pbi_excel_access(url)"] --> F{"write_access?"}
+  F -->|"true"| G["edicion de celdas via Graph<br/>con aprobacion humana"]
+  F -->|"false"| H["compartir con edicion<br/>o acceso denegado (403)"]
+```
+
+## Seguridad
+
+- Nunca dispara refreshes ni publica modelos.
+- Nunca edita fuentes productivas ni TMDL en vivo.
+- Nunca guarda secretos, credenciales ni tokens.
+- Incident Memory y playbooks: SQLite **append-only** (triggers abortan `UPDATE`/`DELETE`); `confirmed`/`rejected` exigen `decided_by='human'`.
+- Gates: `PBI_LIVE_PROBES=1` (probes en vivo), `PBI_MEMORY_WRITE=1` (memoria/playbooks), `PBI_WRITE_PROBE=1` (probe de escritura Excel con `createSession {"persistChanges": false}`, sin editar celdas).
+
+## Tools MCP (16)
+
+| Tool | Propósito |
 | --- | --- |
-| `pbi_catalog_status` | Inventory timestamp, account, counts, auth switches |
-| `pbi_datasets_list` | Datasets filtered by workspace, status, source kind |
-| `pbi_dataset_360` | Full dossier: workspace, reports, schedule, refresh error, sources, probes, open incidents, staged fixes |
-| `pbi_refresh_failures` | Ranked failing/stale datasets with `cause_code`, `resolution_code`, staleness age |
-| `pbi_probe_dataset` | On-demand read-only upstream probe (`PBI_LIVE_PROBES=1`) |
-| `pbi_workspace_capabilities` | Per-workspace capacity, role, `updateDefinition` support, refresh quota |
-| `pbi_excel_access` | Graph workbook read check + opt-in write probe (`PBI_LIVE_PROBES=1`, `PBI_WRITE_PROBE=1`) |
-| `pbi_run_monitor` | Read-only monitor cycle (skip_collect default), pending incidents, report, KG rebuild |
-| `pbi_graph_status` | Snapshot schema version, build time, node/edge counts by kind |
-| `pbi_graph_search` | FTS5 + exact/substring search across nodes |
-| `pbi_graph_neighbors` | Direct edges for one node |
-| `pbi_graph_impact` | Blast radius (reverse), lineage (forward), both, or shortest path |
-| `pbi_memory_search` | Search historical PBI refresh incidents |
-| `pbi_memory_record` | Append pending/confirmed/rejected incident revision (`PBI_MEMORY_WRITE=1`) |
-| `pbi_playbook_search` | Search confirmed remediation playbooks |
-| `pbi_playbook_record` | Append playbook revision (`PBI_MEMORY_WRITE=1`) |
+| `pbi_catalog_status` | Timestamp del inventario, cuenta, conteos, switches |
+| `pbi_datasets_list` | Datasets por workspace / estado / tipo de fuente |
+| `pbi_dataset_360` | Dossier completo de un dataset |
+| `pbi_refresh_failures` | Fallidos/atrasados rankeados con `cause_code` |
+| `pbi_probe_dataset` | Probe upstream read-only bajo demanda (`PBI_LIVE_PROBES=1`) |
+| `pbi_workspace_capabilities` | Capacidad, rol, `updateDefinition`, cupo de refresh |
+| `pbi_excel_access` | Lectura Graph + write probe opt-in (`PBI_WRITE_PROBE=1`) |
+| `pbi_run_monitor` | Ciclo de monitoreo + incidentes pending + rebuild KG |
+| `pbi_graph_status` / `pbi_graph_search` / `pbi_graph_neighbors` | Explorar el KG |
+| `pbi_graph_impact` | Blast radius (reverse), linaje (forward), camino más corto |
+| `pbi_memory_search` / `pbi_memory_record` | Precedentes de incidentes |
+| `pbi_playbook_search` / `pbi_playbook_record` | Playbooks de remediación |
 
 ## Knowledge Graph
 
-Nodes: `workspace`, `report`, `dataset`, `model_table`, `sql_host`,
-`sql_object`, `synapse_view`, `sharepoint_file`, `excel_sheet`, `pbi_dataset`,
-`gateway`, `other_source`.
+```mermaid
+flowchart LR
+  W2["workspace"] --> R["report"]
+  R --> D["dataset"]
+  D --> MT["model_table"]
+  MT --> SO["sql_object"]
+  MT --> SV["synapse_view"]
+  MT --> SF["sharepoint_file"]
+  SF --> ES["excel_sheet"]
+  SO --> SH["sql_host"]
+  SF --> GW["gateway"]
+  D --> PD["pbi_dataset"]
+```
 
-Edges (all carry `impact_forward` / `impact_reverse` flags):
-`belongs_to_workspace`, `uses_dataset`, `has_table`, `reads_from`,
-`contains_sheet`, `hosted_on`, `uses_gateway`.
+`sql_object` sobre `historico_magallanes` lleva `cross_kg_ref=innova:table:<name>`;
+las vistas Synapse llevan `cross_kg_ref=synapse:view:<schema>.<view>`.
 
-`sql_object` nodes on `historico_magallanes` carry
-`cross_kg_ref=innova:table:<name>`; Synapse views carry
-`cross_kg_ref=synapse:view:<schema>.<view>` so agents can pivot to the
-`innova-reader` / `synapse-reader` MCPs.
-
-Build/rebuild the snapshot:
+## Levantar / usar
 
 ```powershell
 $env:PYTHONPATH = "C:\Users\SEBASTIAN.ALMONACID\Desktop\PBI Monitor MCP"
-python -X utf8 -m pbi_monitor_reader.kg_build
-```
-
-`pbi_graph_impact` accepts an exact node id or friendly selectors such as
-`172.18.121.125`, `proc_packs`, `IND.vMB51Consumos`, or
-`CONTRASTACION BALANZAS DINAMICAS MAGALLANES.xlsx`.
-
-## Run the MCP server
-
-```powershell
-$env:PYTHONPATH = "C:\Users\SEBASTIAN.ALMONACID\Desktop\PBI Monitor MCP"
-python -X utf8 -m pbi_monitor_reader.server
-```
-
-Optional self-check without starting the stdio loop:
-
-```powershell
-python -X utf8 -m pbi_monitor_reader.server --check
-```
-
-### Registering in T3 Code / OpenCode
-
-Server name: `pbi-monitor-reader`. Command: `python`. Args:
-`["-X", "utf8", "-m", "pbi_monitor_reader.server"]`. Env: `PYTHONPATH` pointing
-at the repository path; optional `PBI_MONITOR_HOME`, `PBI_LIVE_PROBES=1`,
-`PBI_MEMORY_WRITE=1`.
-
-## CLI (`pbimon` / `python -m pbi_monitor_reader`)
-
-```powershell
+python -X utf8 -m pbi_monitor_reader.server          # MCP stdio
+python -X utf8 -m pbi_monitor_reader.server --check  # self-check
+python -X utf8 -m pbi_monitor_reader.kg_build        # rebuild KG
 python -X utf8 -m pbi_monitor_reader status
-python -X utf8 -m pbi_monitor_reader run --dry-run --fixture-inventory <path> --fixture-probes-dir <dir>
-python -X utf8 -m pbi_monitor_reader incidents list --status pending
-python -X utf8 -m pbi_monitor_reader incidents show <case_id>
-python -X utf8 -m pbi_monitor_reader incidents resolve <case_id> --cause <cause_code> --resolution <resolution_code> --notes "..."
 ```
 
-Console entry points: `pbi-monitor-mcp`, `pbi-monitor-reader`, `pbimon`,
-`pbi-monitor`.
+- Registro MCP: nombre `pbi-monitor-reader`, comando `python`, args `["-X","utf8","-m","pbi_monitor_reader.server"]`, env `PYTHONPATH` + opcionales `PBI_MONITOR_HOME`, `PBI_LIVE_PROBES=1`, `PBI_WRITE_PROBE=1`, `PBI_MEMORY_WRITE=1`.
+- Estado en `~/.pbi-monitor-mcp/` (`graph/`, `memory/`, `state/`, `incidents/`); override con `PBI_MONITOR_HOME`.
+- Tests: `python -X utf8 -m pytest tests -q` (174 passed, 1 skipped en v0.2.0).
 
-## Install & test
+## Skills
 
-```powershell
-python -m pip install --user -e .
-$env:PYTHONPATH = "."
-python -X utf8 -m pytest tests -v
-```
+- `skills/pbi-refresh-triage/SKILL.md` — protocolo de triage cross-MCP.
+- `skills/pbi-workspace-capabilities/SKILL.md` — matriz de camino de escritura y gates.
 
-## Skill
+## Estructura
 
-`skills/pbi-refresh-triage/SKILL.md` (also installed into the user's OpenCode,
-Claude, and Gemini skill directories) teaches the cross-MCP triage protocol:
-start from `pbi_refresh_failures` / `pbi_dataset_360`, measure blast radius with
-`pbi_graph_impact`, pivot to `innova-reader` / `synapse-reader` /
-`pbi_probe_dataset`, check `pbi_memory_search` + `pbi_playbook_search`, stage
-safe fixes only, then ask the human before `pbi_memory_record(status="confirmed",
-decided_by="human")`.
-
-## Layout
-
-- `pbi_monitor_reader/config.py` - paths, account, thresholds, env overrides.
-- `pbi_monitor_reader/fabric/` - read-only Fabric collector + TMDL M parser.
-- `pbi_monitor_reader/probes/` - read-only SQL / Synapse / SharePoint Excel probes.
-- `pbi_monitor_reader/incidents/` - detect, classify, store, fixer, report.
-- `pbi_monitor_reader/kg_*.py` - Knowledge Graph model, SQLite, build, query, traversal.
-- `pbi_monitor_reader/incident_memory*.py` - validation + append-only SQLite incident memory.
-- `pbi_monitor_reader/playbook*.py` - validators + append-only SQLite playbooks.
-- `pbi_monitor_reader/adapter.py` - catalog, dossier, failures, probe, monitor cycle.
-- `pbi_monitor_reader/capabilities.py` - workspace capability checks and Graph Excel access probe.
-- `pbi_monitor_reader/server.py` - 16-tool MCP stdio server.
-- `playbooks/` - operational remediation runbooks (mirrored in package assets).
-- `skills/pbi-refresh-triage/SKILL.md` - triage skill.
-- `skills/pbi-workspace-capabilities/SKILL.md` - write-path capability skill.
+- `pbi_monitor_reader/fabric/` — colector Fabric read-only + parser TMDL.
+- `pbi_monitor_reader/probes/` — probes SQL / Synapse / Excel (sharepoint).
+- `pbi_monitor_reader/incidents/` — detect, classify, store, fixer, report.
+- `pbi_monitor_reader/kg_*.py` — Knowledge Graph.
+- `pbi_monitor_reader/incident_memory*.py`, `playbook*.py` — memoria/playbooks append-only.
+- `pbi_monitor_reader/capabilities.py` — capacidades por workspace + acceso Graph a Excel.
+- `pbi_monitor_reader/adapter.py`, `server.py` — adaptador y servidor MCP (16 tools).
