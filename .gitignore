@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Runtime state and secrets (must never be committed)
+state/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.log
+.env
+.env.*
+*.pem
+*.pfx
+*.key
+*.token
+*.xlsx
+*.xlsm
+*.csv
+*.parquet
+
+# Local incident dossiers (runtime copies live under ~/.pbi-monitor-mcp/incidents)
+incidents/*.md
+!incidents/.gitkeep

@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pbi-monitor-reader"
+version = "0.1.0"
+description = "Read-only Power BI Service monitor MCP server with structural knowledge graph, append-only incident memory, playbooks, and triage skill"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["mcp==2.1.1"]
+
+[project.optional-dependencies]
+probes = ["pyodbc==5.3.0"]
+test = ["pytest==9.1.1"]
+
+[project.scripts]
+pbi-monitor-mcp = "pbi_monitor_reader.server:main"
+pbi-monitor-reader = "pbi_monitor_reader.server:main"
+pbimon = "pbi_monitor_reader.__main__:main"
+pbi-monitor = "pbi_monitor_reader.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["pbi_monitor_reader*"]
+
+[tool.setuptools.package-data]
+"pbi_monitor_reader" = ["assets/playbooks/*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-ra"
