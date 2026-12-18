@@ -1,10 +1,10 @@
 """MCP stdio server exposing the read-only Power BI refresh monitor.
 
-Fourteen bounded tools cover three areas:
+Sixteen bounded tools cover three areas:
 
 * Catalog / monitoring: ``pbi_catalog_status``, ``pbi_datasets_list``,
-  ``pbi_dataset_360``, ``pbi_refresh_failures``, ``pbi_probe_dataset`` and
-  ``pbi_run_monitor``.
+  ``pbi_dataset_360``, ``pbi_refresh_failures``, ``pbi_probe_dataset``,
+  ``pbi_workspace_capabilities``, ``pbi_excel_access`` and ``pbi_run_monitor``.
 * Knowledge Graph: ``pbi_graph_status``, ``pbi_graph_search``,
   ``pbi_graph_neighbors`` and ``pbi_graph_impact``.
 * Append-only memory: ``pbi_memory_search``, ``pbi_memory_record``,
@@ -12,9 +12,11 @@ Fourteen bounded tools cover three areas:
 
 The monitor never triggers Power BI refreshes, never publishes models, never
 edits production sources or live TMDL definitions, and never writes secrets.
-Live upstream probes require ``PBI_LIVE_PROBES=1``; incident-memory and
-playbook writes require ``PBI_MEMORY_WRITE=1``. Runtime state lives outside the
-repository under ``~/.pbi-monitor-mcp`` (override with ``PBI_MONITOR_HOME``).
+Live upstream probes require ``PBI_LIVE_PROBES=1``; the Excel temporary
+workbook-session write probe additionally requires ``PBI_WRITE_PROBE=1``;
+incident-memory and playbook writes require ``PBI_MEMORY_WRITE=1``. Runtime
+state lives outside the repository under ``~/.pbi-monitor-mcp`` (override with
+``PBI_MONITOR_HOME``).
 """
 
 from __future__ import annotations
@@ -84,7 +86,13 @@ INSTRUCTIONS = (
     "pbi_memory_record and pbi_playbook_record append revisions and require "
     "PBI_MEMORY_WRITE=1, with decided_by='human' required for confirmed or "
     "rejected entries. pbi_probe_dataset runs live read-only upstream probes "
-    "only when PBI_LIVE_PROBES=1. pbi_run_monitor skips external collection "
+    "only when PBI_LIVE_PROBES=1. pbi_workspace_capabilities reports per-"
+    "workspace Fabric capacity, monitored-account role, updateDefinition "
+    "support, refresh quota and recommended write path. pbi_excel_access "
+    "checks Excel readability via Microsoft Graph and, only with "
+    "PBI_LIVE_PROBES=1 plus probe_write=true and PBI_WRITE_PROBE=1, tests "
+    "write access with a temporary non-persistent workbook session; it never "
+    "edits cells or content. pbi_run_monitor skips external collection "
     "by default (skip_collect=true). Never trigger Power BI refreshes, never "
     "edit production sources, and treat memory/playbooks as historical "
     "precedent only, never proof of current root cause."
@@ -240,6 +248,45 @@ def build_server(
             return server_adapter.probe_dataset(dataset.strip(), kind)
         except Exception:
             return {"status": "source_error", "error": "source_error", "detail": "Probe run failed."}
+
+    @server.tool(
+        description=(
+            "Report per-workspace Power BI/Fabric capabilities: dedicated "
+            "capacity flag and capacityId, monitored account role from role "
+            "assignments, updateDefinition support, daily refresh limit, and "
+            "recommended write path (update_definition or desktop_publish). "
+            "Optional workspace filter matches name or id substring."
+        )
+    )
+    def pbi_workspace_capabilities(workspace: _OptionalString = None) -> dict:
+        if workspace is not None and not isinstance(workspace, str):
+            return _err("invalid_workspace", "workspace must be a string")
+        try:
+            return server_adapter.workspace_capabilities(workspace=workspace)
+        except Exception:
+            return {"status": "source_error", "error": "source_error", "detail": "Workspace capability check failed."}
+
+    @server.tool(
+        description=(
+            "Check whether an Excel workbook URL is readable via Microsoft "
+            "Graph (lists worksheet names). Optional probe_write=true opens and "
+            "closes a temporary non-persistent workbook session to test write "
+            "access; never edits cells or content. Requires PBI_LIVE_PROBES=1, "
+            "and probe_write additionally requires PBI_WRITE_PROBE=1."
+        )
+    )
+    def pbi_excel_access(
+        url: _ToolString,
+        probe_write: _ToolBool = False,
+    ) -> dict:
+        if not isinstance(url, str) or not url.strip():
+            return _err("invalid_url", "url must be a non-empty string")
+        if type(probe_write) is not bool:
+            return _err("invalid_flag", "probe_write must be a boolean")
+        try:
+            return server_adapter.excel_access(url.strip(), probe_write=probe_write)
+        except Exception:
+            return {"status": "source_error", "error": "source_error", "detail": "Excel access probe failed."}
 
     @server.tool(
         description=(

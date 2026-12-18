@@ -23,7 +23,7 @@ structural Knowledge Graph.
   incident-memory and playbook writes.
 - All code, comments, identifiers, docs, and commits are English. Never add
   Co-Authored-By or AI attribution; use conventional commits.
-- Keep the MCP surface at 14 tools; avoid tool bloat.
+- Keep the MCP surface at 16 tools; avoid tool bloat.
 
 ## Commands
 
@@ -46,9 +46,11 @@ python -X utf8 -m pbi_monitor_reader status
 - `pbi_monitor_reader/playbook*.py` - searchable append-only playbooks + 4 seeds.
 - `pbi_monitor_reader/kg_*.py` - Knowledge Graph build/query/traversal.
 - `pbi_monitor_reader/adapter.py` - inventory/probes/failures/monitor cycle.
-- `pbi_monitor_reader/server.py` - 14-tool MCP stdio server.
+- `pbi_monitor_reader/capabilities.py` - workspace capability checks and Graph Excel access probe.
+- `pbi_monitor_reader/server.py` - 16-tool MCP stdio server.
 - `playbooks/` - operational runbooks (mirrored in package assets).
 - `skills/pbi-refresh-triage/SKILL.md` - cross-MCP triage skill.
+- `skills/pbi-workspace-capabilities/SKILL.md` - write-path capability skill.
 
 ## Workflow Notes
 

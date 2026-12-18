@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable, Iterable
 from xml.etree import ElementTree as ET
@@ -318,16 +319,27 @@ def share_id(url: str) -> str:
     return base64.urlsafe_b64encode(url.encode("utf-8")).decode("ascii").rstrip("=")
 
 
-def _http_json(url: str, token: str, timeout: int = HTTP_TIMEOUT) -> dict[str, Any]:
-    """GET JSON from Microsoft Graph; never raises for HTTP/network errors."""
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/json",
-        },
-        method="GET",
-    )
+def _http_json(
+    url: str,
+    token: str,
+    timeout: int = HTTP_TIMEOUT,
+    *,
+    method: str = "GET",
+    body: Any | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Call Microsoft Graph for JSON; never raises for HTTP/network errors."""
+    request_headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+    data: bytes | None = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        request_headers["Content-Type"] = "application/json"
+    if headers:
+        request_headers.update({str(key): str(value) for key, value in headers.items()})
+    request = urllib.request.Request(url, headers=request_headers, data=data, method=method)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read()
@@ -335,7 +347,19 @@ def _http_json(url: str, token: str, timeout: int = HTTP_TIMEOUT) -> dict[str, A
                 payload = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError):
                 payload = None
-            return {"ok": True, "status": response.status, "data": payload, "error_class": None, "message": ""}
+            response_headers = (
+                {str(key).lower(): value for key, value in response.headers.items()}
+                if response.headers
+                else {}
+            )
+            return {
+                "ok": True,
+                "status": response.status,
+                "data": payload,
+                "headers": response_headers,
+                "error_class": None,
+                "message": "",
+            }
     except urllib.error.HTTPError as exc:
         body = b""
         try:

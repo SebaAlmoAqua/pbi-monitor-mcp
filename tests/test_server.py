@@ -23,6 +23,8 @@ EXPECTED_TOOLS = {
     "pbi_dataset_360",
     "pbi_refresh_failures",
     "pbi_probe_dataset",
+    "pbi_workspace_capabilities",
+    "pbi_excel_access",
     "pbi_run_monitor",
     "pbi_graph_status",
     "pbi_graph_search",
@@ -56,6 +58,7 @@ def home(tmp_path, monkeypatch):
         "PBIMON_PROBES_DIR",
         "PBI_MEMORY_WRITE",
         "PBI_LIVE_PROBES",
+        "PBI_WRITE_PROBE",
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("PBI_MONITOR_HOME", str(fixture["home"]))
@@ -183,6 +186,25 @@ def test_probe_dataset_gate_and_success(server, monkeypatch):
     assert ok["status"] == "ok"
     assert ok["summary"]["counts"]["ok"] == 1
     assert Path(ok["output_path"]).exists()
+
+
+def test_capability_tools_gates_and_validation(server):
+    blocked = call(
+        server,
+        "pbi_excel_access",
+        {"url": "https://aquachile.sharepoint.com/sites/X/f.xlsx"},
+    )
+    assert blocked["status"] == "source_unavailable"
+    assert blocked["error"] == "live_probes_disabled"
+    assert "error" in call(server, "pbi_excel_access", {"url": "   "})
+    assert "error" in call(
+        server,
+        "pbi_excel_access",
+        {"url": "https://example/x.xlsx", "probe_write": "yes"},
+    )
+    assert "error" in call(
+        server, "pbi_workspace_capabilities", {"workspace": 123}
+    )
 
 
 def test_graph_tools_through_server(server):

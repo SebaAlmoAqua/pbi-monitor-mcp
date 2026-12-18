@@ -13,6 +13,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .capabilities import (
+    PBI_WRITE_PROBE_ENV,
+    excel_access as run_excel_access,
+    workspace_capabilities as run_workspace_capabilities,
+    write_probe_allowed,
+)
 from .config import Config
 from .contracts import live_probes_allowed, memory_write_allowed, PBI_MEMORY_WRITE_ENV, PBI_LIVE_PROBES_ENV
 from .incidents.classify import classify_issue, classify_probe_result
@@ -634,6 +640,32 @@ class PBIMonitorAdapter:
             "items": items[:max_rows],
             "truncated": truncated,
         }
+
+    # -- capabilities ----------------------------------------------------
+
+    def workspace_capabilities(
+        self, workspace: str | None = None
+    ) -> dict[str, Any]:
+        return run_workspace_capabilities(
+            self.config, workspace=workspace, account=self.config.account
+        )
+
+    def excel_access(
+        self, url: str, *, probe_write: bool = False
+    ) -> dict[str, Any]:
+        if not live_probes_allowed(self.environ):
+            return {
+                "status": "source_unavailable",
+                "error": "live_probes_disabled",
+                "detail": f"Set {PBI_LIVE_PROBES_ENV}=1 to run the live Graph workbook access probe.",
+            }
+        if probe_write and not write_probe_allowed(self.environ):
+            return {
+                "status": "source_unavailable",
+                "error": "write_probe_disabled",
+                "detail": f"Set {PBI_WRITE_PROBE_ENV}=1 to run the temporary workbook session write probe.",
+            }
+        return run_excel_access(url, probe_write=probe_write)
 
     # -- probes & monitor ------------------------------------------------
 

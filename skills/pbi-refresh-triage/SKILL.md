@@ -87,6 +87,8 @@ refreshes, and the `pbi-monitor-reader` MCP server is available.
 | `pbi_dataset_360` | Full dossier for one dataset |
 | `pbi_refresh_failures` | Ranked failing/stale datasets with classification |
 | `pbi_probe_dataset` | On-demand read-only upstream probe (`PBI_LIVE_PROBES=1`) |
+| `pbi_workspace_capabilities` | Workspace capacity, role, `updateDefinition` support, refresh quota, write path |
+| `pbi_excel_access` | Excel read check and opt-in write probe via Graph (`PBI_LIVE_PROBES=1`, `PBI_WRITE_PROBE=1`) |
 | `pbi_run_monitor` | Read-only monitor cycle + pending incidents + KG rebuild |
 | `pbi_graph_status` / `pbi_graph_search` / `pbi_graph_neighbors` | Inspect KG |
 | `pbi_graph_impact` | Blast radius / lineage / shortest path |

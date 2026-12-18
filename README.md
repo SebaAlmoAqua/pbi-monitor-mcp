@@ -37,9 +37,9 @@ evidence.
 
 Override the root with `PBI_MONITOR_HOME` (or legacy `PBIMON_ROOT`). Other
 env vars: `PBI_GRAPH_DB`, `PBI_MEMORY_DB`, `PBI_MEMORY_WRITE`, `PBI_LIVE_PROBES`,
-`PBI_FAB_CMD`, `PBI_GRAPH_BUILD`.
+`PBI_WRITE_PROBE`, `PBI_FAB_CMD`, `PBI_GRAPH_BUILD`.
 
-## MCP tools (14)
+## MCP tools (16)
 
 | Tool | Purpose |
 | --- | --- |
@@ -48,6 +48,8 @@ env vars: `PBI_GRAPH_DB`, `PBI_MEMORY_DB`, `PBI_MEMORY_WRITE`, `PBI_LIVE_PROBES`
 | `pbi_dataset_360` | Full dossier: workspace, reports, schedule, refresh error, sources, probes, open incidents, staged fixes |
 | `pbi_refresh_failures` | Ranked failing/stale datasets with `cause_code`, `resolution_code`, staleness age |
 | `pbi_probe_dataset` | On-demand read-only upstream probe (`PBI_LIVE_PROBES=1`) |
+| `pbi_workspace_capabilities` | Per-workspace capacity, role, `updateDefinition` support, refresh quota |
+| `pbi_excel_access` | Graph workbook read check + opt-in write probe (`PBI_LIVE_PROBES=1`, `PBI_WRITE_PROBE=1`) |
 | `pbi_run_monitor` | Read-only monitor cycle (skip_collect default), pending incidents, report, KG rebuild |
 | `pbi_graph_status` | Snapshot schema version, build time, node/edge counts by kind |
 | `pbi_graph_search` | FTS5 + exact/substring search across nodes |
@@ -145,6 +147,8 @@ decided_by="human")`.
 - `pbi_monitor_reader/incident_memory*.py` - validation + append-only SQLite incident memory.
 - `pbi_monitor_reader/playbook*.py` - validators + append-only SQLite playbooks.
 - `pbi_monitor_reader/adapter.py` - catalog, dossier, failures, probe, monitor cycle.
-- `pbi_monitor_reader/server.py` - 14-tool MCP stdio server.
+- `pbi_monitor_reader/capabilities.py` - workspace capability checks and Graph Excel access probe.
+- `pbi_monitor_reader/server.py` - 16-tool MCP stdio server.
 - `playbooks/` - operational remediation runbooks (mirrored in package assets).
 - `skills/pbi-refresh-triage/SKILL.md` - triage skill.
+- `skills/pbi-workspace-capabilities/SKILL.md` - write-path capability skill.

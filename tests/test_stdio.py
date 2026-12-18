@@ -151,6 +151,7 @@ def test_stdio_server_lists_and_calls_core_tools(tmp_path):
         "PBIMON_PROBES_DIR",
         "PBI_MEMORY_WRITE",
         "PBI_LIVE_PROBES",
+        "PBI_WRITE_PROBE",
     ):
         env.pop(key, None)
     process = subprocess.Popen(
@@ -179,6 +180,8 @@ def test_stdio_server_lists_and_calls_core_tools(tmp_path):
             "pbi_dataset_360",
             "pbi_refresh_failures",
             "pbi_probe_dataset",
+            "pbi_workspace_capabilities",
+            "pbi_excel_access",
             "pbi_run_monitor",
             "pbi_graph_status",
             "pbi_graph_search",
@@ -189,7 +192,7 @@ def test_stdio_server_lists_and_calls_core_tools(tmp_path):
             "pbi_playbook_search",
             "pbi_playbook_record",
         }
-        assert len(tools) == 14
+        assert len(tools) == 16
 
         _send(process, CATALOG_STATUS)
         status = _payload(_reply(process, 3))
