@@ -2,7 +2,10 @@
 
 Read-only Power BI refresh monitor exposed over MCP stdio: Fabric inventory and
 upstream probes, structural Knowledge Graph, append-only Incident Memory,
-remediation playbooks, and the `pbi-refresh-triage` skill.
+remediation playbooks, and the `pbi-refresh-triage` and `pbi-workspace-capabilities`
+skills.
+
+_Leer en español: [README.es.md](README.es.md)._
 
 Monitors semantic models published under `reportes.magallanes@aquachile.com`.
 When a refresh fails or a dataset goes stale it classifies root cause, stages
