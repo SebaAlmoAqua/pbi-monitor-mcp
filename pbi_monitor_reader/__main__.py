@@ -23,6 +23,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .config import Config
 from .incidents.classify import classify_issue, classify_probe_result
 from .incidents.detect import Issue, detect_inventory, parse_timestamp
@@ -618,28 +619,69 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_status(args: argparse.Namespace) -> int:
     config = Config.load()
+    inventory_present = config.inventory_path.exists()
+    datasets = 0
+    collected_at = None
+    inventory_account = None
+    inventory_error = None
+    if inventory_present:
+        try:
+            inventory = _read_json(config.inventory_path)
+            datasets_list = inventory.get("datasets") or []
+            datasets = len(datasets_list) if isinstance(datasets_list, list) else 0
+            collected_at = inventory.get("collected_at")
+            inventory_account = inventory.get("account")
+        except (OSError, ValueError) as exc:
+            inventory_error = str(exc)
+    counts = IncidentStore(config.db_path).counts() if config.db_path.exists() else None
+    if getattr(args, "format", "text") == "json":
+        total = sum(counts.values()) if counts else 0
+        payload = {
+            "root": str(config.root),
+            "account": config.account,
+            "inventory_path": str(config.inventory_path),
+            "inventory_present": inventory_present,
+            "collected_at": collected_at,
+            "inventory_account": inventory_account,
+            "datasets": datasets,
+            "inventory_error": inventory_error,
+            "probes_dir": str(config.probes_dir),
+            "probes_dir_present": config.probes_dir.exists(),
+            "incidents_dir": str(config.incidents_dir),
+            "fixes_dir": str(config.fixes_dir),
+            "db_path": str(config.db_path),
+            "db_present": config.db_path.exists(),
+            "stale_hours": config.stale_hours,
+            "cases": {
+                "pending": (counts or {}).get("pending", 0),
+                "confirmed": (counts or {}).get("confirmed", 0),
+                "rejected": (counts or {}).get("rejected", 0),
+                "total": total,
+            },
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
     print("PBI Monitor status")
     print(f"- Root: {config.root}")
     print(f"- Account: {config.account}")
-    print(f"- Inventory: {config.inventory_path} ({'present' if config.inventory_path.exists() else 'missing'})")
-    if config.inventory_path.exists():
-        try:
-            inventory = _read_json(config.inventory_path)
-            datasets = inventory.get("datasets") or []
+    print(
+        f"- Inventory: {config.inventory_path} "
+        f"({'present' if inventory_present else 'missing'})"
+    )
+    if inventory_present:
+        if inventory_error is not None:
+            print(f"  - unreadable inventory: {inventory_error}")
+        else:
             print(
-                f"  - collected_at={inventory.get('collected_at')} datasets={len(datasets)} "
-                f"account={inventory.get('account')}"
+                f"  - collected_at={collected_at} datasets={datasets} "
+                f"account={inventory_account}"
             )
-        except (OSError, ValueError) as exc:
-            print(f"  - unreadable inventory: {exc}")
     print(f"- Probes dir: {config.probes_dir} ({'present' if config.probes_dir.exists() else 'missing'})")
     print(f"- Incidents dir: {config.incidents_dir}")
     print(f"- Fix staging dir: {config.fixes_dir}")
     print(f"- DB: {config.db_path} ({'present' if config.db_path.exists() else 'missing'})")
     print(f"- Staleness threshold: {config.stale_hours}h")
-    if config.db_path.exists():
-        store = IncidentStore(config.db_path)
-        counts = store.counts()
+    if counts is not None:
         print(
             f"- Cases: pending={counts.get('pending', 0)} confirmed={counts.get('confirmed', 0)} "
             f"rejected={counts.get('rejected', 0)} total={sum(counts.values())}"
@@ -654,6 +696,15 @@ def cmd_incidents_list(args: argparse.Namespace) -> int:
     store = IncidentStore(config.db_path)
     status = args.status or "all"
     cases = store.list_cases(status)
+    if getattr(args, "format", "text") == "json":
+        print(
+            json.dumps(
+                {"status": status, "count": len(cases), "cases": cases},
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
     if not cases:
         print(f"No incidents found (status={status}).")
         return 0
@@ -838,7 +889,14 @@ def cmd_incidents_verify(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="pbimon", description="PBI refresh monitor and incident log")
+    parser = argparse.ArgumentParser(
+        prog="pbi-monitor", description="PBI refresh monitor and incident log"
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"pbi-monitor-reader {__version__}",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     run_parser = sub.add_parser("run", help="Collect, detect, classify, record, stage fixes, and report")
@@ -864,6 +922,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.set_defaults(func=cmd_run)
 
     status_parser = sub.add_parser("status", help="Show configuration, inventory, and incident counts")
+    status_parser.add_argument("--format", choices=["text", "json"], default="text")
     status_parser.set_defaults(func=cmd_status)
 
     incidents_parser = sub.add_parser("incidents", help="Inspect and resolve incidents")
@@ -875,6 +934,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["pending", "confirmed", "rejected", "all"],
         default="all",
     )
+    list_parser.add_argument("--format", choices=["text", "json"], default="text")
     list_parser.set_defaults(func=cmd_incidents_list)
 
     show_parser = inc_sub.add_parser("show", help="Show one incident report")

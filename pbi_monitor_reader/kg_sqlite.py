@@ -128,6 +128,33 @@ def _meta_rows(meta: GraphSnapshotMeta) -> tuple[tuple[str, str], ...]:
     )
 
 
+def _prune_graph_generations(
+    out_dir: Path,
+    base_name: str,
+    keep_name: str,
+    keep_generations: int | None,
+) -> None:
+    """Delete older snapshot DB files beyond the newest N, ignoring OSError."""
+    if keep_generations is None or keep_generations <= 0:
+        return
+    try:
+        candidates = [
+            path
+            for path in out_dir.glob(f"{base_name}-v1-*.sqlite")
+            if path.name != keep_name and path.is_file()
+        ]
+        candidates.sort(key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
+    except OSError:
+        return
+    keep_others = max(keep_generations - 1, 0)
+    for path in candidates[keep_others:]:
+        for target in _sidecars(path):
+            try:
+                target.unlink()
+            except OSError:
+                pass
+
+
 def write_graph_snapshot(
     out_dir: Path,
     nodes: Sequence[GraphNode],
@@ -135,6 +162,7 @@ def write_graph_snapshot(
     meta: GraphSnapshotMeta,
     *,
     base_name: str = "pbi-graph",
+    keep_generations: int | None = 3,
 ) -> tuple[Path, Path]:
     """Write one immutable SQLite generation and atomically publish current.json."""
     message = "Knowledge graph store is unwritable"
@@ -242,6 +270,7 @@ def write_graph_snapshot(
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_manifest, manifest_path)
+        _prune_graph_generations(out_dir, base_name, sqlite_path.name, keep_generations)
         return sqlite_path, manifest_path
     except GraphStoreError:
         _cleanup(temp_paths)

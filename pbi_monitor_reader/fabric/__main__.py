@@ -1,4 +1,4 @@
-"""CLI entry point: ``python -m pbimon.fabric collect``."""
+"""CLI entry point: ``python -m pbi_monitor_reader.fabric collect``."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def _default_out() -> Path:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="pbimon.fabric",
+        prog="pbi_monitor_reader.fabric",
         description="Read-only Power BI / Fabric inventory collector",
     )
     sub = parser.add_subparsers(dest="command")

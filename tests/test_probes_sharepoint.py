@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
+import time
 from pathlib import Path
 
 import openpyxl
@@ -258,3 +260,44 @@ def test_probe_source_end_to_end_with_mocked_graph_download(tmp_path, monkeypatc
             "dataset_id", "model_table", "kind", "target", "check", "status",
             "error_class", "message", "evidence", "probed_at", "latency_ms",
         }
+
+
+def test_prune_download_cache_removes_expired_and_excess_sp_files(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    now = time.time()
+    old = now - 30 * 86400
+
+    expired = cache / "sp_expired.xlsx"
+    expired.write_bytes(b"x")
+    keep = cache / "sp_keep.xlsx"
+    keep.write_bytes(b"x")
+    unrelated = cache / "notes.txt"
+    unrelated.write_text("keep", encoding="utf-8")
+    partial = cache / "sp_partial.xlsx.tmp"
+    partial.write_bytes(b"x")
+    recent = []
+    for index in range(5):
+        path = cache / f"sp_new{index}.xlsx"
+        path.write_bytes(b"x")
+        recent.append(path)
+
+    os.utime(expired, (old, old))
+    os.utime(keep, (old, old))
+    os.utime(partial, (old, old))
+    for index, path in enumerate(recent):
+        stamp = now - (10 - index) * 60
+        os.utime(path, (stamp, stamp))
+
+    removed = sharepoint._prune_download_cache(
+        cache, keep_path=keep, max_age_days=14, max_files=3
+    )
+
+    assert removed == 3
+    assert not expired.exists()
+    assert keep.exists()
+    assert partial.exists()
+    assert unrelated.exists()
+    assert not recent[0].exists()
+    assert not recent[1].exists()
+    assert all(path.exists() for path in recent[2:])

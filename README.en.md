@@ -39,8 +39,12 @@ evidence.
 ```
 
 Override the root with `PBI_MONITOR_HOME` (or legacy `PBIMON_ROOT`). Other
-env vars: `PBI_GRAPH_DB`, `PBI_MEMORY_DB`, `PBI_MEMORY_WRITE`, `PBI_LIVE_PROBES`,
-`PBI_WRITE_PROBE`, `PBI_FAB_CMD`, `PBI_GRAPH_BUILD`.
+env vars: `PBI_LIVE_PROBES`, `PBI_WRITE_PROBE`, `PBI_MEMORY_WRITE`, `PBI_FAB_CMD`,
+`PBI_GRAPH_DB`, `PBI_MEMORY_DB`; legacy `PBIMON_*` aliases are still supported
+(`PBIMON_ACCOUNT`, `PBIMON_STALE_HOURS`, `PBIMON_SCHEDULE_GRACE_HOURS`,
+`PBIMON_STATE_DIR`, `PBIMON_INCIDENTS_DIR`, `PBIMON_FIXES_DIR`,
+`PBIMON_INVENTORY_PATH`, `PBIMON_PROBES_DIR`, `PBIMON_FAB_CMD`,
+`PBIMON_DB_PATH`).
 
 ## MCP tools (16)
 
@@ -89,45 +93,70 @@ python -X utf8 -m pbi_monitor_reader.kg_build
 `172.18.121.125`, `proc_packs`, `IND.vMB51Consumos`, or
 `CONTRASTACION BALANZAS DINAMICAS MAGALLANES.xlsx`.
 
+## Install
+
+```powershell
+pip install -e ".[probes]"   # optional probes: pyodbc + openpyxl
+```
+
+Installed console scripts: `pbi-monitor` (unified CLI), `pbi-monitor-mcp` /
+`pbi-monitor-reader` (MCP stdio server), and `pbimon` (legacy alias).
+
 ## Run the MCP server
 
 ```powershell
-$env:PYTHONPATH = "C:\Users\SEBASTIAN.ALMONACID\Desktop\PBI Monitor MCP"
-python -X utf8 -m pbi_monitor_reader.server
-```
-
-Optional self-check without starting the stdio loop:
-
-```powershell
-python -X utf8 -m pbi_monitor_reader.server --check
+pbi-monitor-mcp             # stdio loop
+pbi-monitor-mcp --check     # self-check without starting the stdio loop
+pbi-monitor-mcp --demo      # demo mode (synthetic catalog, no network)
+pbi-monitor-mcp --version
 ```
 
 ### Registering in T3 Code / OpenCode
 
-Server name: `pbi-monitor-reader`. Command: `python`. Args:
-`["-X", "utf8", "-m", "pbi_monitor_reader.server"]`. Env: `PYTHONPATH` pointing
-at the repository path; optional `PBI_MONITOR_HOME`, `PBI_LIVE_PROBES=1`,
+Server name: `pbi-monitor-reader`. Command: `pbi-monitor-mcp` (or
+`python -X utf8 -m pbi_monitor_reader.server` with `PYTHONPATH`). Env:
+optional `PBI_MONITOR_HOME`, `PBI_LIVE_PROBES=1`, `PBI_WRITE_PROBE=1`,
 `PBI_MEMORY_WRITE=1`.
 
-## CLI (`pbimon` / `python -m pbi_monitor_reader`)
+## Unified CLI (`pbi-monitor`)
 
 ```powershell
-python -X utf8 -m pbi_monitor_reader status
-python -X utf8 -m pbi_monitor_reader run --dry-run --fixture-inventory <path> --fixture-probes-dir <dir>
-python -X utf8 -m pbi_monitor_reader incidents list --status pending
-python -X utf8 -m pbi_monitor_reader incidents show <case_id>
-python -X utf8 -m pbi_monitor_reader incidents resolve <case_id> --cause <cause_code> --resolution <resolution_code> --notes "..."
+pbi-monitor --describe
+pbi-monitor [--demo] doctor
+pbi-monitor [--demo] --format table|json|csv|jsonl call <tool> [--arg KEY=VALUE]
+pbi-monitor kg-build
+pbi-monitor run
+pbi-monitor status --format json
+pbi-monitor incidents list --status pending --format json
+pbi-monitor incidents show <case_id>
+pbi-monitor incidents resolve <case_id> --cause <code> --resolution <code> --notes "..."
 ```
 
-Console entry points: `pbi-monitor-mcp`, `pbi-monitor-reader`, `pbimon`,
-`pbi-monitor`.
-
-## Install & test
+## Windows Task Scheduler (recipe)
 
 ```powershell
-python -m pip install --user -e .
+$action  = New-ScheduledTaskAction -Execute "pbi-monitor" -Argument "run"
+$trigger = New-ScheduledTaskTrigger -Daily -At 06:30
+Register-ScheduledTask -TaskName "PBI Monitor run" -Action $action -Trigger $trigger `
+    -Description "Read-only Power BI refresh monitoring"
+```
+
+The `run` cycle is read-only: it collects inventory, detects failures, leaves
+`pending` incidents, and refreshes the KG. It never triggers refreshes or edits
+sources.
+
+## Migration / deprecation
+
+The standalone `pbi-monitor` (`v0.1.0`) folder is **superseded** by this
+package: its runtime state moved to `~/.pbi-monitor-mcp/` and its CLI was
+absorbed into `pbi-monitor`. The `pbimon` and `pbi-monitor-reader` console
+scripts remain as backward-compatible aliases. See [CHANGELOG.md](CHANGELOG.md).
+
+## Tests
+
+```powershell
 $env:PYTHONPATH = "."
-python -X utf8 -m pytest tests -v
+python -X utf8 -m pytest tests -q
 ```
 
 ## Skill
@@ -151,7 +180,8 @@ decided_by="human")`.
 - `pbi_monitor_reader/playbook*.py` - validators + append-only SQLite playbooks.
 - `pbi_monitor_reader/adapter.py` - catalog, dossier, failures, probe, monitor cycle.
 - `pbi_monitor_reader/capabilities.py` - workspace capability checks and Graph Excel access probe.
-- `pbi_monitor_reader/server.py` - 16-tool MCP stdio server.
+- `pbi_monitor_reader/server.py`, `tool_meta.py`, `demo.py` - 16-tool MCP stdio server with `ToolAnnotations`, `isError`, and `--demo` mode.
+- `pbi_monitor_reader/cli.py`, `__main__.py` - unified CLI (`--describe`, `doctor`, `call`, `kg-build`, `run`, `status`, `incidents`).
 - `playbooks/` - operational remediation runbooks (mirrored in package assets).
 - `skills/pbi-refresh-triage/SKILL.md` - triage skill.
 - `skills/pbi-workspace-capabilities/SKILL.md` - write-path capability skill.

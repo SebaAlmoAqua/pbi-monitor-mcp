@@ -1,0 +1,9 @@
+include LICENSE
+include CHANGELOG.md
+include README.md
+include README.en.md
+include AGENTS.md
+recursive-include pbi_monitor_reader/assets *.md
+recursive-include skills *.md
+recursive-include playbooks *.md
+recursive-include tests *.py

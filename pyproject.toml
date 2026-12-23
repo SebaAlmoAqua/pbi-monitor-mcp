@@ -1,13 +1,28 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pbi-monitor-reader"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Read-only Power BI Service monitor MCP server with structural knowledge graph, append-only incident memory, playbooks, and triage skill"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["powerbi", "fabric", "mcp", "monitoring", "knowledge-graph"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: System Administrators",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Monitoring",
+    "Typing :: Typed",
+]
 dependencies = ["mcp==2.1.1"]
 
 [project.optional-dependencies]
@@ -17,14 +32,21 @@ test = ["pytest==9.1.1"]
 [project.scripts]
 pbi-monitor-mcp = "pbi_monitor_reader.server:main"
 pbi-monitor-reader = "pbi_monitor_reader.server:main"
+pbi-monitor = "pbi_monitor_reader.cli:main"
 pbimon = "pbi_monitor_reader.__main__:main"
-pbi-monitor = "pbi_monitor_reader.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["pbi_monitor_reader*"]
 
 [tool.setuptools.package-data]
 "pbi_monitor_reader" = ["assets/playbooks/*.md"]
+
+[tool.setuptools.dynamic]
+version = {attr = "pbi_monitor_reader.__version__"}
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

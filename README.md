@@ -130,17 +130,76 @@ las vistas Synapse llevan `cross_kg_ref=synapse:view:<schema>.<view>`.
 
 ## Levantar / usar
 
+### Instalación
+
 ```powershell
-$env:PYTHONPATH = "C:\Users\SEBASTIAN.ALMONACID\Desktop\PBI Monitor MCP"
-python -X utf8 -m pbi_monitor_reader.server          # MCP stdio
-python -X utf8 -m pbi_monitor_reader.server --check  # self-check
-python -X utf8 -m pbi_monitor_reader.kg_build        # rebuild KG
-python -X utf8 -m pbi_monitor_reader status
+pip install -e ".[probes]"   # probes opcionales: pyodbc + openpyxl
 ```
 
-- Registro MCP: nombre `pbi-monitor-reader`, comando `python`, args `["-X","utf8","-m","pbi_monitor_reader.server"]`, env `PYTHONPATH` + opcionales `PBI_MONITOR_HOME`, `PBI_LIVE_PROBES=1`, `PBI_WRITE_PROBE=1`, `PBI_MEMORY_WRITE=1`.
+Console scripts instalados: `pbi-monitor` (CLI unificada), `pbi-monitor-mcp` /
+`pbi-monitor-reader` (servidor MCP stdio) y `pbimon` (alias legado).
+
+### Servidor MCP (stdio)
+
+```powershell
+pbi-monitor-mcp             # loop stdio
+pbi-monitor-mcp --check     # self-check sin abrir el loop
+pbi-monitor-mcp --demo      # modo demo (catalogo sintético, sin red)
+pbi-monitor-mcp --version
+```
+
+### CLI unificada (`pbi-monitor`)
+
+```powershell
+pbi-monitor --describe
+pbi-monitor [--demo] doctor
+pbi-monitor [--demo] --format table|json|csv|jsonl call <tool> [--arg KEY=VALUE]
+pbi-monitor kg-build
+pbi-monitor run
+pbi-monitor status --format json
+pbi-monitor incidents list --status pending --format json
+pbi-monitor incidents show <case_id>
+pbi-monitor incidents resolve <case_id> --cause <code> --resolution <code> --notes "..."
+```
+
+- Registro MCP: nombre `pbi-monitor-reader`, comando `pbi-monitor-mcp` (o `python -m pbi_monitor_reader.server` con `PYTHONPATH`), env opcionales `PBI_MONITOR_HOME`, `PBI_LIVE_PROBES=1`, `PBI_WRITE_PROBE=1`, `PBI_MEMORY_WRITE=1`.
 - Estado en `~/.pbi-monitor-mcp/` (`graph/`, `memory/`, `state/`, `incidents/`); override con `PBI_MONITOR_HOME`.
-- Tests: `python -X utf8 -m pytest tests -q` (174 passed, 1 skipped en v0.2.0).
+- Tests: `python -X utf8 -m pytest tests -q`.
+
+### Variables de entorno
+
+| Variable | Propósito |
+| --- | --- |
+| `PBI_MONITOR_HOME` | Raíz de estado (default `~/.pbi-monitor-mcp/`); alias legado `PBIMON_ROOT` |
+| `PBI_LIVE_PROBES` | `1` habilita probes upstream en vivo (SQL / Synapse / Excel) |
+| `PBI_WRITE_PROBE` | `1` habilita el probe de escritura Excel (solo `createSession` sin persistir) |
+| `PBI_MEMORY_WRITE` | `1` habilita escrituras en Incident Memory / playbooks |
+| `PBI_FAB_CMD` | Comando del CLI `fab` usado por el colector; alias legado `PBIMON_FAB_CMD` |
+| `PBIMON_ACCOUNT` | Cuenta monitoreada (default `reportes.magallanes@aquachile.com`) |
+| `PBIMON_STALE_HOURS` | Umbral de horas para marcar un dataset stale |
+| `PBI_GRAPH_DB` | Ruta alternativa del snapshot SQLite del Knowledge Graph |
+| `PBI_MEMORY_DB` | Ruta alternativa del SQLite de memoria; alias legado `PBIMON_DB_PATH` |
+| Legado `PBIMON_*` | `PBIMON_STATE_DIR`, `PBIMON_INCIDENTS_DIR`, `PBIMON_FIXES_DIR`, `PBIMON_INVENTORY_PATH`, `PBIMON_PROBES_DIR`, `PBIMON_SCHEDULE_GRACE_HOURS` siguen soportados |
+
+### Windows Task Scheduler (recipe)
+
+```powershell
+$action  = New-ScheduledTaskAction -Execute "pbi-monitor" -Argument "run"
+$trigger = New-ScheduledTaskTrigger -Daily -At 06:30
+Register-ScheduledTask -TaskName "PBI Monitor run" -Action $action -Trigger $trigger `
+    -Description "Monitoreo read-only de refreshes de Power BI"
+```
+
+El ciclo `run` es read-only: colecta inventario, detecta fallas, deja incidentes
+`pending` y refresca el KG. Nunca dispara refreshes ni edita fuentes.
+
+### Migración / deprecación
+
+El proyecto standalone `pbi-monitor` (`v0.1.0`, carpeta propia) está
+**superseded** por este paquete: su runtime state se movió a
+`~/.pbi-monitor-mcp/` y su CLI quedó absorbida por `pbi-monitor`. Los
+console scripts `pbimon` y `pbi-monitor-reader` se mantienen como alias
+backward-compatible. Ver [CHANGELOG.md](CHANGELOG.md).
 
 ## Skills
 
@@ -155,4 +214,5 @@ python -X utf8 -m pbi_monitor_reader status
 - `pbi_monitor_reader/kg_*.py` — Knowledge Graph.
 - `pbi_monitor_reader/incident_memory*.py`, `playbook*.py` — memoria/playbooks append-only.
 - `pbi_monitor_reader/capabilities.py` — capacidades por workspace + acceso Graph a Excel.
-- `pbi_monitor_reader/adapter.py`, `server.py` — adaptador y servidor MCP (16 tools).
+- `pbi_monitor_reader/adapter.py`, `server.py`, `tool_meta.py`, `demo.py` — adaptador, servidor MCP (16 tools con `ToolAnnotations`, `isError`, `--demo`).
+- `pbi_monitor_reader/cli.py`, `__main__.py` — CLI unificada (`--describe`, `doctor`, `call`, `kg-build`, `run`, `status`, `incidents`).

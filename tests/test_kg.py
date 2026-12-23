@@ -23,13 +23,19 @@ from pbi_monitor_reader.kg_model import (  # noqa: E402
     EDGE_IMPACT_FLAGS,
     EDGE_KINDS,
     NODE_KINDS,
+    GraphEdge,
+    GraphNode,
+    GraphSnapshotMeta,
 )
 from pbi_monitor_reader.kg_query import (  # noqa: E402
     graph_neighbors,
     graph_search,
     graph_status,
 )
-from pbi_monitor_reader.kg_sqlite import open_graph_readonly  # noqa: E402
+from pbi_monitor_reader.kg_sqlite import (  # noqa: E402
+    open_graph_readonly,
+    write_graph_snapshot,
+)
 from pbi_monitor_reader.kg_traversal import graph_impact  # noqa: E402
 
 
@@ -353,6 +359,46 @@ def test_manifest_with_mismatched_hash_is_rejected(tmp_path):
     with pytest.raises(GraphStoreError):
         with open_graph_readonly(manifest):
             pass
+
+
+def test_write_graph_snapshot_prunes_old_generations(tmp_path):
+    out_dir = tmp_path / "graph"
+    latest: tuple[Path, Path] | None = None
+    for index in range(1, 6):
+        node = GraphNode(node_id=f"dataset:ds-{index}", kind="dataset", name=f"DS{index}")
+        edge = GraphEdge(
+            source_id=f"dataset:ds-{index}",
+            target_id="workspace:ws",
+            kind="belongs_to_workspace",
+        )
+        meta = GraphSnapshotMeta(
+            schema_version="1.0",
+            graph_hash=f"{index:x}" + "0" * 63,
+            built_at=f"2026-12-18T00:00:0{index}Z",
+            source_mode="live",
+            node_count=1,
+            edge_count=1,
+            counts_by_node_kind={"dataset": 1},
+            counts_by_edge_kind={"belongs_to_workspace": 1},
+        )
+        latest = write_graph_snapshot(out_dir, [node], [edge], meta, keep_generations=2)
+
+    assert latest is not None
+    sqlite_path, manifest_path = latest
+    remaining = sorted(path.name for path in out_dir.glob("pbi-graph-v1-*.sqlite"))
+    assert len(remaining) == 2
+    assert sqlite_path.name in remaining
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["db_file"] == sqlite_path.name
+
+    status = graph_status(manifest_path)
+    assert status["status"] == "ok"
+    assert status["node_count"] == 1
+    with open_graph_readonly(manifest_path) as opened:
+        assert opened is not None
+        _db, resolved_path, meta = opened
+        assert resolved_path == sqlite_path
+        assert meta["graph_hash"] == f"{5:x}" + "0" * 63
 
 
 def _write_graph(tmp_path: Path) -> Path:

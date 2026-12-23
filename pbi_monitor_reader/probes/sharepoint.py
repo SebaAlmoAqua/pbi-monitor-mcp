@@ -490,6 +490,58 @@ def resolve_drive_item(token: str, url: str) -> dict[str, Any]:
     return {"ok": False, "item": None, "method": "shares_u+site_path", "drive_id": "", "error_class": error_class, "message": message}
 
 
+def _prune_download_cache(
+    cache_dir: Path,
+    *,
+    keep_path: Path | None = None,
+    max_age_days: int = 14,
+    max_files: int = 50,
+) -> int:
+    """Delete expired/excess ``sp_*`` cache files; never touches keep_path or .tmp."""
+    cache_dir = Path(cache_dir)
+    if not cache_dir.is_dir():
+        return 0
+    keep = keep_path.resolve() if keep_path is not None else None
+    entries: list[tuple[float, Path]] = []
+    try:
+        candidates = list(cache_dir.glob("sp_*"))
+    except OSError:
+        return 0
+    for path in candidates:
+        if path.name.endswith(".tmp"):
+            continue
+        try:
+            if not path.is_file():
+                continue
+            mtime = path.stat().st_mtime
+            if keep is not None and path.resolve() == keep:
+                continue
+        except OSError:
+            continue
+        entries.append((mtime, path))
+    removed = 0
+    cutoff = time.time() - max_age_days * 86400
+    survivors: list[tuple[float, Path]] = []
+    for mtime, path in entries:
+        if max_age_days > 0 and mtime < cutoff:
+            try:
+                path.unlink()
+                removed += 1
+                continue
+            except OSError:
+                pass
+        survivors.append((mtime, path))
+    if max_files > 0 and len(survivors) > max_files:
+        survivors.sort(key=lambda item: (item[0], item[1].name))
+        for _mtime, path in survivors[: len(survivors) - max_files]:
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def download_item_to_cache(
     *,
     token: str,
@@ -508,6 +560,7 @@ def download_item_to_cache(
     cache_path = Path(cache_dir) / cache_name
     expected_size = item.get("size")
     if cache_path.is_file() and (not isinstance(expected_size, int) or cache_path.stat().st_size == expected_size):
+        _prune_download_cache(Path(cache_dir), keep_path=cache_path)
         return {"path": cache_path, "reused_cache": True, "downloaded": False, "error": None}
 
     download_url = item.get("@microsoft.graph.downloadUrl")
@@ -535,6 +588,7 @@ def download_item_to_cache(
                     if total > 200 * 1024 * 1024:  # 200 MB safety cap
                         raise OSError("download exceeded 200 MB safety cap")
         tmp_path.replace(cache_path)
+        _prune_download_cache(Path(cache_dir), keep_path=cache_path)
         return {"path": cache_path, "reused_cache": False, "downloaded": True, "error": None}
     except urllib.error.HTTPError as exc:
         return {"path": None, "reused_cache": False, "downloaded": False, "error": f"HTTP {exc.code}: {sanitize_message(exc.reason, 120)}"}

@@ -60,7 +60,10 @@ def _run_cli(cwd: Path, *args: str, env: dict[str, str] | None = None) -> Simple
     stderr = io.StringIO()
     try:
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = pbimon_main(list(args))
+            try:
+                code = pbimon_main(list(args))
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else 1
     finally:
         os.chdir(previous)
         for key, value in previous_env.items():
@@ -398,3 +401,80 @@ def test_now_flag_controls_staleness_deterministically(tmp_path):
     invalid_verify = _run_cli(work, "incidents", "verify", "pbi_any", "--now", "nope")
     assert invalid_verify.returncode == 2
     assert "ISO-8601" in invalid_verify.stderr
+
+
+def test_version_flag_prints_package_version(tmp_path):
+    from pbi_monitor_reader import __version__
+
+    work = tmp_path / "work"
+    work.mkdir()
+    result = _run_cli(work, "--version")
+    assert result.returncode == 0, result.stderr
+    assert f"pbi-monitor-reader {__version__}" in result.stdout
+
+
+def test_status_and_incidents_list_json_formats(tmp_path):
+    fixture = write_fixtures(tmp_path / "fixtures")
+    work = tmp_path / "work"
+    work.mkdir()
+    run = _run_cli(
+        work,
+        "run",
+        "--dry-run",
+        "--now",
+        NOW,
+        "--fixture-inventory",
+        str(fixture["inventory_path"]),
+        "--fixture-probes-dir",
+        str(fixture["probes_dir"]),
+    )
+    assert run.returncode == 0, run.stderr
+    dry_env = _dry_run_env(work)
+
+    status = _run_cli(work, "status", "--format", "json", env=dry_env)
+    assert status.returncode == 0, status.stderr
+    status_payload = json.loads(status.stdout)
+    assert status_payload["account"]
+    assert status_payload["inventory_path"].endswith("fabric_inventory.json")
+    assert status_payload["inventory_present"] is False
+    assert status_payload["datasets"] == 0
+    assert status_payload["db_present"] is True
+    assert status_payload["cases"] == {
+        "pending": 9,
+        "confirmed": 0,
+        "rejected": 0,
+        "total": 9,
+    }
+
+    listed = _run_cli(work, "incidents", "list", "--format", "json", env=dry_env)
+    assert listed.returncode == 0, listed.stderr
+    listed_payload = json.loads(listed.stdout)
+    assert listed_payload["status"] == "all"
+    assert listed_payload["count"] == 9
+    assert len(listed_payload["cases"]) == 9
+    assert EXPECTED_CASE_IDS["ds-failed-excel"] in {
+        case["case_id"] for case in listed_payload["cases"]
+    }
+
+    pending_only = _run_cli(
+        work, "incidents", "list", "--format", "json", "--status", "pending", env=dry_env
+    )
+    pending_payload = json.loads(pending_only.stdout)
+    assert pending_payload["status"] == "pending"
+    assert pending_payload["count"] == 9
+
+    empty_work = tmp_path / "empty"
+    empty_work.mkdir()
+    empty = _run_cli(
+        empty_work,
+        "incidents",
+        "list",
+        "--format",
+        "json",
+        "--status",
+        "pending",
+        env={"PBIMON_STATE_DIR": str(empty_work / "state")},
+    )
+    assert empty.returncode == 0, empty.stderr
+    empty_payload = json.loads(empty.stdout)
+    assert empty_payload == {"status": "pending", "count": 0, "cases": []}
