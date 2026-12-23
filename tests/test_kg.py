@@ -669,3 +669,57 @@ def test_build_graph_emits_column_measure_and_relationship_nodes(tmp_path):
     assert has_edge("relationship", "model_column", "relates_columns")
     assert meta.schema_version == "1.1"
     assert meta.counts_by_node_kind["measure"] == 2
+
+
+def test_build_graph_prefers_local_definitions_over_inline_sources(tmp_path):
+    model_dir = tmp_path / "state" / "definitions" / "ws" / "ds-1"
+    tables_dir = model_dir / "definition" / "tables"
+    tables_dir.mkdir(parents=True)
+    (tables_dir / "Fact.tmdl").write_text(
+        "table Fact\n"
+        "\tcolumn A\n\t\tdataType: int64\n\t\tsourceColumn: A\n"
+        "\tmeasure 'Total' = SUM(Fact[A])\n"
+        "\tpartition Fact = m\n\t\tmode: import\n\t\tsource =\n"
+        '\t\t\tlet Source = Sql.Database("srv.local", "db") in Source\n',
+        encoding="utf-8",
+    )
+    (model_dir / "definition" / "relationships.tmdl").write_text(
+        "relationship rel-orphan\n"
+        "\tfromColumn: Fact.A\n"
+        "\ttoColumn: Missing.Id\n",
+        encoding="utf-8",
+    )
+    inventory = {
+        "datasets": [
+            {
+                "workspace_id": "ws",
+                "workspace_name": "WS",
+                "dataset_id": "ds-1",
+                "dataset_name": "DS",
+                "is_refreshable": True,
+                "reports": [],
+                "datasources": [],
+                # Stale inline sources without TMDL details.
+                "sources": [
+                    {
+                        "model_table": "Fact",
+                        "kind": "sql",
+                        "columns": ["A"],
+                        "native_query": "SELECT A FROM Fact",
+                        "server": "srv.local",
+                        "database": "db",
+                    }
+                ],
+                "definition_path": "C:/stale/definitions/ws/ds-1",
+            }
+        ]
+    }
+
+    nodes, edges, meta = build_graph(
+        inventory, definitions_root=tmp_path / "state" / "definitions"
+    )
+    assert meta.counts_by_node_kind["measure"] == 1
+    assert meta.counts_by_node_kind["model_column"] == 1
+    # Relationship whose target column is not in the model is not emitted.
+    assert meta.counts_by_node_kind.get("relationship", 0) == 0
+    assert any(edge.kind == "measure_references" for edge in edges)

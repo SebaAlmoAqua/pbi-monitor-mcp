@@ -142,24 +142,26 @@ def _model_dirs(dataset: Mapping[str, Any], definitions_root: Path | None) -> li
 
 
 def _definition_sources(dataset: dict[str, Any], definitions_root: Path | None) -> list[dict[str, Any]]:
+    # Parsed local definitions win over stale inline inventory sources because
+    # only they carry TMDL columns and measures.
+    candidates = _model_dirs(dataset, definitions_root)
+    if candidates:
+        try:
+            from .fabric.definitions import parse_model_definition
+        except Exception:
+            parse_model_definition = None  # type: ignore[assignment]
+        if parse_model_definition is not None:
+            for candidate in candidates:
+                try:
+                    if candidate.is_dir():
+                        parsed = parse_model_definition(candidate)
+                        if isinstance(parsed, list) and parsed:
+                            return [item for item in parsed if isinstance(item, dict)]
+                except Exception:
+                    continue
     sources = dataset.get("sources")
     if isinstance(sources, list) and sources:
         return [item for item in sources if isinstance(item, dict)]
-    candidates = _model_dirs(dataset, definitions_root)
-    if not candidates:
-        return []
-    try:
-        from .fabric.definitions import parse_model_definition
-    except Exception:
-        return []
-    for candidate in candidates:
-        try:
-            if candidate.is_dir():
-                parsed = parse_model_definition(candidate)
-                if isinstance(parsed, list):
-                    return [item for item in parsed if isinstance(item, dict)]
-        except Exception:
-            continue
     return []
 
 
@@ -607,6 +609,12 @@ def build_graph(
             to_column = str(relationship.get("to_column") or "").strip()
             if not (from_table and from_column and to_table and to_column):
                 continue
+            column_ids = (
+                _model_column_id(dataset_id, from_table, from_column),
+                _model_column_id(dataset_id, to_table, to_column),
+            )
+            if not all(column_id in collector.nodes for column_id in column_ids):
+                continue
             label = f"{from_table}[{from_column}] -> {to_table}[{to_column}]"
             relationship_id = collector.add_node(
                 f"relationship:{_safe_node_part(dataset_id)}:{_safe_node_part(label, 200)}",
@@ -629,13 +637,8 @@ def build_graph(
                     "is_active": str(bool(relationship.get("is_active", True))),
                 },
             )
-            for table_name, column_name in (
-                (from_table, from_column),
-                (to_table, to_column),
-            ):
-                column_id = _model_column_id(dataset_id, table_name, column_name)
-                if column_id in collector.nodes:
-                    collector.add_edge(relationship_id, column_id, "relates_columns")
+            for column_id in column_ids:
+                collector.add_edge(relationship_id, column_id, "relates_columns")
 
     nodes = sorted(collector.nodes.values(), key=lambda item: item.node_id)
     edges = sorted(

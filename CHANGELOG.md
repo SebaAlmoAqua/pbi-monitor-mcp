@@ -5,6 +5,15 @@ All notable changes to `pbi-monitor-reader` are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-23
+
+### Fixed
+- `kg_build.py` now prefers parsed local model definitions over stale inline
+  inventory `sources`, so column and measure nodes are emitted for every dataset
+  with an exported definition.
+- Relationship nodes are only emitted when both endpoint column nodes exist,
+  removing dangling relationship nodes.
+
 ## [1.1.0] - 2026-12-23
 
 Adds column/measure-level lineage to the Knowledge Graph and a local `.pbip`

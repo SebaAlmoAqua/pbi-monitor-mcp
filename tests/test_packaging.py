@@ -20,7 +20,7 @@ def _load_pyproject() -> dict:
 
 
 def test_version_is_single_source_of_truth() -> None:
-    assert pbi_monitor_reader.__version__ == "1.1.0"
+    assert pbi_monitor_reader.__version__ == "1.1.1"
 
 
 def test_pyproject_uses_dynamic_version_from_package() -> None:
