@@ -92,6 +92,8 @@ def test_dry_run_end_to_end_generates_incidents_fixes_and_workflows(tmp_path):
         work,
         "run",
         "--dry-run",
+        "--now",
+        NOW,
         "--fixture-inventory",
         str(fixture["inventory_path"]),
         "--fixture-probes-dir",
@@ -229,6 +231,8 @@ def test_dry_run_end_to_end_generates_incidents_fixes_and_workflows(tmp_path):
         panol_id,
         "--fixture-inventory",
         str(healthy_path),
+        "--now",
+        NOW,
         env=dry_env,
     )
     assert verify_result.returncode == 0, f"stdout:\n{verify_result.stdout}\nstderr:\n{verify_result.stderr}"
@@ -269,6 +273,8 @@ def test_workspace_filter_and_pending_dedupe_across_runs(tmp_path):
         work,
         "run",
         "--dry-run",
+        "--now",
+        NOW,
         "--fixture-inventory",
         str(fixture["inventory_path"]),
         "--fixture-probes-dir",
@@ -285,6 +291,8 @@ def test_workspace_filter_and_pending_dedupe_across_runs(tmp_path):
         work,
         "run",
         "--dry-run",
+        "--now",
+        NOW,
         "--fixture-inventory",
         str(fixture["inventory_path"]),
         "--fixture-probes-dir",
@@ -344,3 +352,49 @@ def test_resolve_rejects_non_snake_case_and_unknown_case(tmp_path):
     )
     assert missing.returncode == 1
     assert "not found" in missing.stderr
+
+
+def _findings_count(stdout: str) -> int:
+    for line in stdout.splitlines():
+        if line.startswith("- Findings: "):
+            return int(line.split()[2])
+    raise AssertionError(f"Findings line missing from stdout:\n{stdout}")
+
+
+def test_now_flag_controls_staleness_deterministically(tmp_path):
+    fixture = write_fixtures(tmp_path / "fixtures")
+    work = tmp_path / "work"
+    work.mkdir()
+    base_args = (
+        "run",
+        "--dry-run",
+        "--fixture-inventory",
+        str(fixture["inventory_path"]),
+        "--fixture-probes-dir",
+        str(fixture["probes_dir"]),
+    )
+
+    at_now = _run_cli(
+        work, *base_args, "--now", NOW, "--state-dir", str(work / "state" / "at_now")
+    )
+    assert at_now.returncode == 0, at_now.stderr
+    assert _findings_count(at_now.stdout) == 9
+
+    later = _run_cli(
+        work,
+        *base_args,
+        "--now",
+        "2026-12-25T12:00:00Z",
+        "--state-dir",
+        str(work / "state" / "later"),
+    )
+    assert later.returncode == 0, later.stderr
+    assert _findings_count(later.stdout) > 9
+
+    invalid_run = _run_cli(work, *base_args, "--now", "not-a-timestamp")
+    assert invalid_run.returncode == 2
+    assert "ISO-8601" in invalid_run.stderr
+
+    invalid_verify = _run_cli(work, "incidents", "verify", "pbi_any", "--now", "nope")
+    assert invalid_verify.returncode == 2
+    assert "ISO-8601" in invalid_verify.stderr

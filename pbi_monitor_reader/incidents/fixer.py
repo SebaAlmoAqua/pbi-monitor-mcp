@@ -31,8 +31,24 @@ MODEL_PATCH_CAUSES = {
     "unclassified_failure",
 }
 
+_SECRET_KEY_NAMES = (
+    r"password|pwd|accountkey|sharedaccesssignature|sig|secret|token|"
+    r"client_secret|access_token|refresh_token|api_key|apikey|auth_token|sas_token"
+)
+
 _SECRET_PATTERNS = [
-    (re.compile(r"(?i)\b(password|pwd|accountkey|sharedaccesssignature|sig|secret|token)\b(\s*[:=]\s*)([^;\s&]+)"), r"\1\2***"),
+    (
+        re.compile(rf'(?i)("|\')({_SECRET_KEY_NAMES})\1(\s*:\s*)\1([^"\'\n]+)\1'),
+        r"\1\2\1\3\1***\1",
+    ),
+    (
+        re.compile(rf"(?i)\b({_SECRET_KEY_NAMES})\b(\s*[:=]\s*)([^;\s&]+)"),
+        r"\1\2***",
+    ),
+    (
+        re.compile(r"(?i)\bAuthorization\s*:\s*(?:Basic|SharedKey|Bearer)\s+\S+"),
+        "Authorization: ***",
+    ),
     (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]+"), "Bearer ***"),
 ]
 
@@ -193,7 +209,7 @@ def _write_remediation(
             "- This package never publishes to Power BI Service and never triggers refreshes.",
             "",
             "## Verification",
-            f"- After applying the fix, run: `python -m pbimon incidents verify {case_id}`",
+            f"- After applying the fix, run: `pbi-monitor incidents verify {case_id}`",
             "- Then confirm the dataset refresh history shows a successful refresh and probes are clean.",
             "",
         ]
@@ -235,13 +251,34 @@ def _select_relevant_tmdl_files(
     return selected
 
 
+def _unsafe_definition_source(source: Path) -> bool:
+    """Detect parent traversal, symlinks, or junction components in a definition path."""
+    if ".." in source.parts:
+        return True
+    probe = source
+    while probe.parent != probe:
+        if probe.is_symlink():
+            return True
+        is_junction = getattr(probe, "is_junction", None)
+        if callable(is_junction) and is_junction():
+            return True
+        probe = probe.parent
+    return False
+
+
 def _stage_tmdl_patch(
     case_dir: Path,
     definition_path: str,
     finding: dict[str, Any],
+    allowed_root: Path | str | None = None,
 ) -> tuple[Path | None, Path | None, Path | None]:
     source = Path(definition_path)
-    if not source.exists():
+    if _unsafe_definition_source(source) or not source.exists():
+        return None, None, None
+    resolved_source = source.resolve()
+    if allowed_root is not None and not resolved_source.is_relative_to(
+        Path(allowed_root).resolve()
+    ):
         return None, None, None
     patch_dir = case_dir / "tmdl_patch"
     patch_dir.mkdir(parents=True, exist_ok=True)
@@ -388,7 +425,12 @@ def stage_fix(config: Config, finding: dict[str, Any]) -> dict[str, Any]:
         not in {"stale_refresh", "schedule_disabled", "never_refreshed", "refresh_status_unknown"}
     )
     if should_patch:
-        patch_dir, diff_path, patch_md_path = _stage_tmdl_patch(case_dir, str(definition_path), finding)
+        allowed_root: Path | None = None
+        if config.definitions_dir.exists():
+            allowed_root = config.definitions_dir
+        patch_dir, diff_path, patch_md_path = _stage_tmdl_patch(
+            case_dir, str(definition_path), finding, allowed_root=allowed_root
+        )
 
     remediation_path = _write_remediation(
         case_dir,

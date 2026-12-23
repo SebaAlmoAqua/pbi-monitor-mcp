@@ -15,6 +15,7 @@ from .contracts import (
     PBI_MEMORY_DB_ENV,
     MemoryValidationError,
 )
+from .incidents.fixer import scrub_secrets
 
 PBI_MONITOR_HOME_DEFAULT = ".pbi-monitor-mcp"
 MAX_PATH_LENGTH = 1024
@@ -111,10 +112,22 @@ def now_utc_iso() -> str:
     )
 
 
+def _scrub_json_strings(value: Any) -> Any:
+    """Recursively scrub secrets from strings before a payload is serialized."""
+    if isinstance(value, str):
+        return scrub_secrets(value)
+    if isinstance(value, dict):
+        return {key: _scrub_json_strings(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrub_json_strings(item) for item in value]
+    return value
+
+
 def _require_text(value: Any, *, field: str, max_length: int = MAX_TEXT_LENGTH) -> str:
     if not isinstance(value, str):
         raise MemoryValidationError("invalid_field", f"{field} must be a string")
-    cleaned = value.replace("\x00", "").strip()
+    cleaned = scrub_secrets(value.replace("\x00", ""))
+    cleaned = cleaned.strip()
     if _has_control(cleaned):
         cleaned = "".join(ch for ch in cleaned if ord(ch) >= 32 and ord(ch) != 127)
     if len(cleaned) > max_length:
@@ -272,7 +285,7 @@ def parse_memory_record_request(
     probe_json: str | None = None
     if probe_summary_json is not None:
         if isinstance(probe_summary_json, (list, dict)):
-            probe_json = json.dumps(probe_summary_json, ensure_ascii=False)
+            probe_json = json.dumps(_scrub_json_strings(probe_summary_json), ensure_ascii=False)
         else:
             probe_json = _require_text(
                 probe_summary_json, field="probe_summary_json", max_length=MAX_DIAGNOSIS_LENGTH

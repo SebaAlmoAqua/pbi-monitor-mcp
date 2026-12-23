@@ -459,7 +459,21 @@ def build_findings(
 # ---------------------------------------------------------------------------
 
 
+def _parse_now_arg(raw: str | None) -> str | None:
+    """Resolve --now (ISO-8601) to a normalized UTC timestamp; None when invalid."""
+    if raw is None:
+        return now_iso()
+    parsed = parse_timestamp(raw)
+    if parsed is None:
+        return None
+    return parsed.isoformat().replace("+00:00", "Z")
+
+
 def cmd_run(args: argparse.Namespace) -> int:
+    now = _parse_now_arg(getattr(args, "now", None))
+    if now is None:
+        print(f"Error: --now must be an ISO-8601 timestamp (got {args.now!r}).", file=sys.stderr)
+        return 2
     config = Config.load()
     dry_run = bool(args.dry_run)
     if dry_run:
@@ -501,8 +515,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not isinstance(inventory, dict):
         print("Error: inventory JSON must be an object.", file=sys.stderr)
         return 2
-
-    now = now_iso()
 
     # Probes
     probe_warning: str | None = None
@@ -710,6 +722,7 @@ def _dataset_health(
     *,
     inventory: dict[str, Any],
     probes_by_dataset: dict[str, dict[str, Any]],
+    now: str,
 ) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     datasets = [
@@ -725,7 +738,7 @@ def _dataset_health(
     issues = detect_inventory(
         {"datasets": [dataset]},
         stale_hours=config.stale_hours,
-        now=now_iso(),
+        now=now,
     )
     for issue in issues:
         reasons.append(f"refresh issue: {issue.kind} ({issue.error_message or issue.error_code or 'no detail'})")
@@ -744,6 +757,10 @@ def _dataset_health(
 
 
 def cmd_incidents_verify(args: argparse.Namespace) -> int:
+    now = _parse_now_arg(getattr(args, "now", None))
+    if now is None:
+        print(f"Error: --now must be an ISO-8601 timestamp (got {args.now!r}).", file=sys.stderr)
+        return 2
     config = Config.load()
     store = IncidentStore(config.db_path)
     case = store.get_case(args.case_id)
@@ -790,6 +807,7 @@ def cmd_incidents_verify(args: argparse.Namespace) -> int:
         dataset_name,
         inventory=inventory,
         probes_by_dataset=probes_by_dataset,
+        now=now,
     )
     if not healthy:
         print(f"NOT VERIFIED: {args.case_id} still has unhealthy signals:")
@@ -801,7 +819,7 @@ def cmd_incidents_verify(args: argparse.Namespace) -> int:
     probe_results = probe_data.get("results") if isinstance(probe_data, dict) else None
     result = store.append_verification(
         args.case_id,
-        notes=f"dataset healthy at {now_iso()}",
+        notes=f"dataset healthy at {now}",
         probe_summary_json=json.dumps(probe_results or [], ensure_ascii=False),
     )
     report_path = write_incident_report(config, store, args.case_id)
@@ -834,6 +852,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--probe-all",
         action="store_true",
         help="Probe all refreshable datasets instead of only those flagged by detection",
+    )
+    run_parser.add_argument(
+        "--now",
+        help="Override current UTC time (ISO-8601) for deterministic staleness checks",
     )
     run_parser.add_argument(
         "--state-dir",
@@ -870,6 +892,10 @@ def build_parser() -> argparse.ArgumentParser:
     verify_parser.add_argument("case_id")
     verify_parser.add_argument("--fixture-inventory", help="Optional inventory override for verification")
     verify_parser.add_argument("--fixture-probes-dir", help="Optional probes directory override")
+    verify_parser.add_argument(
+        "--now",
+        help="Override current UTC time (ISO-8601) for deterministic staleness checks",
+    )
     verify_parser.set_defaults(func=cmd_incidents_verify)
 
     return parser

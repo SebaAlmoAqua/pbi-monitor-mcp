@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
+from ..incidents.store import write_text_atomic
 from . import SUPPORTED_KINDS, utc_now_iso, make_result, sanitize_message
 from . import sharepoint, sql, synapse
 
@@ -195,7 +196,7 @@ def run_probes(
         )
         dataset_id = output["dataset_id"] or "dataset"
         path = output_dir / safe_output_name(dataset_id)
-        path.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_text_atomic(path, json.dumps(output, ensure_ascii=False, indent=2))
         written.append(
             {
                 "dataset_id": dataset_id,

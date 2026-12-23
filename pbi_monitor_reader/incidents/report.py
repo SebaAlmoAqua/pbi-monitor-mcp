@@ -10,7 +10,7 @@ from typing import Any
 
 from ..config import Config
 from .fixer import scrub_secrets
-from .store import IncidentStore, extract_predicted_cause, now_iso
+from .store import IncidentStore, extract_predicted_cause, now_iso, write_text_atomic
 
 _PREDICTED_RESOLUTION_RE = re.compile(r"Predicted resolution:\s*`([^`]+)`")
 _PREDICTED_SEVERITY_RE = re.compile(r"Severity:\s*([A-Za-z]+)")
@@ -199,12 +199,12 @@ def render_incident_markdown(config: Config, case: dict[str, Any]) -> str:
         lines.append("- Latest state: confirmed and verified healthy against current evidence.")
     elif status == "confirmed":
         lines.append("- Resolution confirmed by a human; not yet verified against live state.")
-        lines.append(f"- Run: `python -m pbimon incidents verify {case_id}`")
+        lines.append(f"- Run: `pbi-monitor incidents verify {case_id}`")
     elif status == "rejected":
         lines.append("- Case was rejected by a human; no verification applies.")
     else:
         lines.append("- Pending: awaiting human confirmation or upstream remediation.")
-        lines.append(f"- Resolve with: `python -m pbimon incidents resolve {case_id} --cause <cause_code> --resolution <resolution_code> --notes \"<what fixed it>\"`")
+        lines.append(f"- Resolve with: `pbi-monitor incidents resolve {case_id} --cause <cause_code> --resolution <resolution_code> --notes \"<what fixed it>\"`")
     lines.extend(
         [
             "",
@@ -258,7 +258,7 @@ def write_incident_report(config: Config, store: IncidentStore, case_id: str) ->
         raise KeyError(f"case not found: {case_id}")
     config.incidents_dir.mkdir(parents=True, exist_ok=True)
     path = config.incidents_dir / f"{case_id}.md"
-    path.write_text(render_incident_markdown(config, case), encoding="utf-8")
+    write_text_atomic(path, render_incident_markdown(config, case))
     return path
 
 
@@ -304,7 +304,7 @@ def write_index(config: Config, store: IncidentStore) -> Path:
         lines.append("| - | - | - | - | - | - | - | - | - |")
     lines.extend(["", f"_Append-only store: `state/incidents.db`. Reports are regenerated from the store._", ""])
     path = config.incidents_dir / "INDEX.md"
-    path.write_text("\n".join(lines), encoding="utf-8")
+    write_text_atomic(path, "\n".join(lines))
     return path
 
 

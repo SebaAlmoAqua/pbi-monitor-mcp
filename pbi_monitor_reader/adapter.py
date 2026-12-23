@@ -28,7 +28,7 @@ from .incidents.report import (
     build_diagnosis_markdown,
     write_all_reports,
 )
-from .incidents.store import IncidentStore, now_iso
+from .incidents.store import IncidentStore, now_iso, write_text_atomic
 from .incident_memory_sqlite import load_open_incidents
 from .probes.runner import (
     probe_dataset as run_probe_dataset,
@@ -699,8 +699,8 @@ class PBIMonitorAdapter:
         )
         self.config.probes_dir.mkdir(parents=True, exist_ok=True)
         output_path = self.config.probes_dir / safe_output_name(str(output.get("dataset_id") or "dataset"))
-        output_path.write_text(
-            json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8"
+        write_text_atomic(
+            output_path, json.dumps(output, ensure_ascii=False, indent=2)
         )
         return {
             "status": "ok",

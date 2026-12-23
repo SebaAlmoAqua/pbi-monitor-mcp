@@ -9,8 +9,10 @@ Mirrors the Innova/Synapse incident memory contract:
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
+import tempfile
 import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -18,8 +20,29 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .detect import parse_timestamp
+from .fixer import scrub_secrets
 
 APPEND_ONLY_MESSAGE = "incident revisions are append-only"
+SCHEMA_VERSION = 1
+
+
+def write_text_atomic(path: str | Path, text: str) -> Path:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, delete=False, suffix=".tmp"
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(text)
+            tmp.flush()
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return target
 
 SCHEMA_STATEMENTS = [
     """
@@ -136,34 +159,43 @@ class IncidentStore:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA journal_mode = DELETE")
+            conn.execute("PRAGMA synchronous = FULL")
             yield conn
         finally:
             conn.close()
 
     def _init_schema(self) -> None:
-        conn = sqlite3.connect(str(self.db_path))
-        try:
-            conn.execute("PRAGMA foreign_keys = ON")
-            for statement in SCHEMA_STATEMENTS:
-                conn.execute(statement)
-            existing = {
-                row[1] for row in conn.execute("PRAGMA table_info(pbi_incident_details)").fetchall()
-            }
-            for column_name, column_type in (
-                ("last_refresh_time", "TEXT"),
-                ("age_hours", "REAL"),
-                ("schedule_summary", "TEXT"),
-            ):
-                if column_name not in existing:
-                    conn.execute(
-                        f"ALTER TABLE pbi_incident_details ADD COLUMN {column_name} {column_type}"
-                    )
-            conn.commit()
-        finally:
-            conn.close()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                for statement in SCHEMA_STATEMENTS:
+                    conn.execute(statement)
+                existing = {
+                    row[1]
+                    for row in conn.execute("PRAGMA table_info(pbi_incident_details)").fetchall()
+                }
+                for column_name, column_type in (
+                    ("last_refresh_time", "TEXT"),
+                    ("age_hours", "REAL"),
+                    ("schedule_summary", "TEXT"),
+                ):
+                    if column_name not in existing:
+                        conn.execute(
+                            f"ALTER TABLE pbi_incident_details ADD COLUMN {column_name} {column_type}"
+                        )
+                if version < SCHEMA_VERSION:
+                    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
 
     # -- queries ---------------------------------------------------------
 
@@ -305,24 +337,44 @@ class IncidentStore:
     ) -> dict[str, Any]:
         """Append a pending revision, deduplicating on open (dataset, cause) cases."""
         candidate_id = build_case_id(detected_at, dataset_name, cause_code)
-        open_case = self.find_open_case(dataset_id, cause_code)
-        created = False
-        if open_case:
-            case_id = open_case
-        elif self.case_exists(candidate_id):
-            case_id = candidate_id
-        else:
-            case_id = candidate_id
-            created = True
-
         recorded_at = now_iso()
+        scrubbed_error = scrub_secrets(error_message) if error_message is not None else None
+        scrubbed_probe = scrub_secrets(probe_summary_json) if probe_summary_json is not None else None
+        scrubbed_diagnosis = scrub_secrets(diagnosis_md) if diagnosis_md is not None else None
+        scrubbed_fix = scrub_secrets(fix_applied) if fix_applied is not None else None
+        scrubbed_schedule = scrub_secrets(schedule_summary) if schedule_summary is not None else None
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT COALESCE(MAX(revision), 0) AS max_rev FROM incident_case_revisions WHERE case_id = ?",
-                (case_id,),
-            ).fetchone()
-            revision = int(row["max_rev"]) + 1
+            conn.execute("BEGIN IMMEDIATE")
             try:
+                suffix = f"_{cause_code}"
+                open_case = None
+                for existing in conn.execute(
+                    "SELECT DISTINCT case_id FROM pbi_incident_details WHERE dataset_id = ? ORDER BY case_id",
+                    (dataset_id,),
+                ).fetchall():
+                    existing_id = str(existing["case_id"])
+                    if not existing_id.endswith(suffix):
+                        continue
+                    latest = self._latest_revision_with_conn(conn, existing_id)
+                    if latest and latest["status"] == "pending":
+                        open_case = existing_id
+                        break
+                created = False
+                if open_case:
+                    case_id = open_case
+                elif conn.execute(
+                    "SELECT 1 FROM incident_case_revisions WHERE case_id = ? LIMIT 1",
+                    (candidate_id,),
+                ).fetchone():
+                    case_id = candidate_id
+                else:
+                    case_id = candidate_id
+                    created = True
+                row = conn.execute(
+                    "SELECT COALESCE(MAX(revision), 0) AS max_rev FROM incident_case_revisions WHERE case_id = ?",
+                    (case_id,),
+                ).fetchone()
+                revision = int(row["max_rev"]) + 1
                 conn.execute(
                     """
                     INSERT INTO incident_case_revisions
@@ -356,18 +408,18 @@ class IncidentStore:
                         dataset_name,
                         detected_at,
                         refresh_request_id,
-                        error_message,
-                        probe_summary_json,
-                        diagnosis_md,
-                        fix_applied,
+                        scrubbed_error,
+                        scrubbed_probe,
+                        scrubbed_diagnosis,
+                        scrubbed_fix,
                         last_refresh_time,
                         age_hours,
-                        schedule_summary,
+                        scrubbed_schedule,
                     ),
                 )
-                conn.commit()
-            except Exception:
-                conn.rollback()
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
                 raise
         return {
             "case_id": case_id,
@@ -388,24 +440,24 @@ class IncidentStore:
     ) -> dict[str, Any]:
         if status not in ("confirmed", "rejected"):
             raise ValueError("decision status must be confirmed or rejected")
-        if not self.case_exists(case_id):
-            raise KeyError(f"case not found: {case_id}")
         if status in ("confirmed", "rejected"):
             if not cause_code or not resolution_code:
                 raise ValueError("cause_code and resolution_code are required for a decision")
         with self._connect() as conn:
-            latest_rev = self._latest_revision_with_conn(conn, case_id)
-            latest_det = self._latest_details_with_conn(conn, case_id)
-            if latest_rev is None or latest_det is None:
-                raise KeyError(f"case not found: {case_id}")
-            revision = int(latest_rev["revision"]) + 1
-            recorded_at = now_iso()
-            fix_applied = notes
-            if verified:
-                previous_fix = latest_det.get("fix_applied")
-                fix_applied = f"{previous_fix} | verified: {notes}" if previous_fix else f"verified: {notes}"
-            verified_at = recorded_at if verified else None
+            conn.execute("BEGIN IMMEDIATE")
             try:
+                latest_rev = self._latest_revision_with_conn(conn, case_id)
+                latest_det = self._latest_details_with_conn(conn, case_id)
+                if latest_rev is None or latest_det is None:
+                    raise KeyError(f"case not found: {case_id}")
+                revision = int(latest_rev["revision"]) + 1
+                recorded_at = now_iso()
+                scrubbed_notes = scrub_secrets(notes)
+                fix_applied = scrubbed_notes
+                if verified:
+                    previous_fix = latest_det.get("fix_applied")
+                    fix_applied = f"{previous_fix} | verified: {scrubbed_notes}" if previous_fix else f"verified: {scrubbed_notes}"
+                verified_at = recorded_at if verified else None
                 conn.execute(
                     """
                     INSERT INTO incident_case_revisions
@@ -452,9 +504,9 @@ class IncidentStore:
                         latest_det.get("schedule_summary"),
                     ),
                 )
-                conn.commit()
-            except Exception:
-                conn.rollback()
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
                 raise
         return {"case_id": case_id, "revision": revision, "status": status, "recorded_at": recorded_at}
 
@@ -501,21 +553,23 @@ class IncidentStore:
     ) -> dict[str, Any]:
         """Append a verification revision re-asserting the human-confirmed resolution."""
         with self._connect() as conn:
-            latest_rev = self._latest_revision_with_conn(conn, case_id)
-            if latest_rev is None:
-                raise KeyError(f"case not found: {case_id}")
-            if latest_rev["status"] != "confirmed":
-                raise ValueError(
-                    f"only confirmed cases can be verified (latest status: {latest_rev['status']})"
-                )
-            latest_det = self._latest_details_with_conn(conn, case_id) or {}
-            revision = int(latest_rev["revision"]) + 1
-            recorded_at = now_iso()
-            previous_fix = latest_det.get("fix_applied")
-            fix_applied = f"{previous_fix} | verified: {notes}" if previous_fix else f"verified: {notes}"
-            new_probe = probe_summary_json if probe_summary_json is not None else latest_det.get("probe_summary_json")
-            new_diag = diagnosis_md if diagnosis_md is not None else latest_det.get("diagnosis_md")
+            conn.execute("BEGIN IMMEDIATE")
             try:
+                latest_rev = self._latest_revision_with_conn(conn, case_id)
+                if latest_rev is None:
+                    raise KeyError(f"case not found: {case_id}")
+                if latest_rev["status"] != "confirmed":
+                    raise ValueError(
+                        f"only confirmed cases can be verified (latest status: {latest_rev['status']})"
+                    )
+                latest_det = self._latest_details_with_conn(conn, case_id) or {}
+                revision = int(latest_rev["revision"]) + 1
+                recorded_at = now_iso()
+                scrubbed_notes = scrub_secrets(notes)
+                previous_fix = latest_det.get("fix_applied")
+                fix_applied = f"{previous_fix} | verified: {scrubbed_notes}" if previous_fix else f"verified: {scrubbed_notes}"
+                new_probe = scrub_secrets(probe_summary_json) if probe_summary_json is not None else latest_det.get("probe_summary_json")
+                new_diag = scrub_secrets(diagnosis_md) if diagnosis_md is not None else latest_det.get("diagnosis_md")
                 conn.execute(
                     """
                     INSERT INTO incident_case_revisions
@@ -561,9 +615,9 @@ class IncidentStore:
                         latest_det.get("schedule_summary"),
                     ),
                 )
-                conn.commit()
-            except Exception:
-                conn.rollback()
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
                 raise
         return {
             "case_id": case_id,

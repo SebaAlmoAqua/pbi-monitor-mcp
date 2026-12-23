@@ -1066,14 +1066,28 @@ def probe_source(
         facts: dict[str, Any] | None = None
         inspection_error: tuple[str, str] | None = None
         downloaded_path = download_info.get("path")
+        openpyxl_error: str | None = None
         if downloaded_path is not None:
             try:
                 facts = inspect_openpyxl(Path(downloaded_path), max_cells=max_cells)
                 facts["cache_path"] = str(downloaded_path)
                 facts["download_error"] = download_info.get("error")
             except Exception as exc:
-                inspection_error = ("bad_values", f"Downloaded workbook could not be parsed with openpyxl: {sanitize_message(exc, 220)}")
-        else:
+                openpyxl_error = sanitize_message(exc, 220)
+        if facts is None and downloaded_path is not None:
+            # openpyxl import/parse failure: fall through to the Graph workbook API.
+            graph_result = inspect_via_graph(token, drive_id, item_id, max_cells=max_cells)
+            if graph_result.get("facts") is not None:
+                facts = graph_result["facts"]
+                facts["download_error"] = download_info.get("error")
+                facts["cache_path"] = None
+            else:
+                inspection_error = (
+                    "bad_values",
+                    f"openpyxl parsing failed ({openpyxl_error or 'unknown'}); "
+                    f"Graph workbook API fallback failed: {graph_result.get('message')}",
+                )
+        if facts is None and downloaded_path is None:
             download_error = download_info.get("error") or "download failed"
             graph_result = inspect_via_graph(token, drive_id, item_id, max_cells=max_cells)
             if graph_result.get("facts") is not None:

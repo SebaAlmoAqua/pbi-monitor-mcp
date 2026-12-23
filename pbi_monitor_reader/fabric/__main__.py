@@ -13,6 +13,7 @@ from .client import FabClient, FabError
 from .collector import DEFAULT_ACCOUNT, DEFAULT_TOP, collect_inventory, summarize_inventory
 
 from ..config import Config
+from ..incidents.store import write_text_atomic
 
 
 def _default_out() -> Path:
@@ -57,10 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    write_text_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def run_collect(args: argparse.Namespace, *, client: Any | None = None) -> int:
