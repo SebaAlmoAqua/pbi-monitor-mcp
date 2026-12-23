@@ -14,8 +14,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from pbi_server_fixture import write_fixture_home  # noqa: E402
+from pbi_monitor_reader import __version__  # noqa: E402
 from pbi_monitor_reader.adapter import PBIMonitorAdapter  # noqa: E402
-from pbi_monitor_reader.server import build_server  # noqa: E402
+from pbi_monitor_reader.server import build_server, main  # noqa: E402
+from pbi_monitor_reader.tool_meta import TOOL_ANNOTATIONS, tool_annotations  # noqa: E402
 
 EXPECTED_TOOLS = {
     "pbi_catalog_status",
@@ -37,9 +39,60 @@ EXPECTED_TOOLS = {
 }
 
 
+_LOCAL_READ_ONLY = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+_LIVE_READ_ONLY = {**_LOCAL_READ_ONLY, "openWorldHint": True}
+_LOCAL_APPEND = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": False,
+}
+_MONITOR_CYCLE = {**_LOCAL_APPEND, "openWorldHint": True}
+
+EXPECTED_ANNOTATIONS = {
+    **{
+        name: _LOCAL_READ_ONLY
+        for name in (
+            "pbi_catalog_status",
+            "pbi_datasets_list",
+            "pbi_dataset_360",
+            "pbi_refresh_failures",
+            "pbi_graph_status",
+            "pbi_graph_search",
+            "pbi_graph_neighbors",
+            "pbi_graph_impact",
+            "pbi_memory_search",
+            "pbi_playbook_search",
+        )
+    },
+    **{
+        name: _LIVE_READ_ONLY
+        for name in (
+            "pbi_probe_dataset",
+            "pbi_workspace_capabilities",
+            "pbi_excel_access",
+        )
+    },
+    **{
+        name: _LOCAL_APPEND
+        for name in ("pbi_memory_record", "pbi_playbook_record")
+    },
+    "pbi_run_monitor": _MONITOR_CYCLE,
+}
+
+
 def call(server, name: str, arguments: dict | None = None) -> dict:
     result = asyncio.run(server.call_tool(name, arguments or {}))
     return json.loads(result.content[0].text)
+
+
+def call_raw(server, name: str, arguments: dict | None = None):
+    return asyncio.run(server.call_tool(name, arguments or {}))
 
 
 @pytest.fixture()
@@ -408,3 +461,79 @@ def test_missing_graph_and_memory_paths_are_reported(tmp_path, monkeypatch):
     assert memory["status"] == "no_matching_evidence"
     playbooks = call(server, "pbi_playbook_search")
     assert playbooks["status"] == "no_matching_evidence"
+
+
+def test_tool_annotations_cover_all_tools_with_exact_hints():
+    assert set(TOOL_ANNOTATIONS) == EXPECTED_TOOLS
+    assert set(EXPECTED_ANNOTATIONS) == EXPECTED_TOOLS
+    for name, expected in EXPECTED_ANNOTATIONS.items():
+        assert tool_annotations(name) == expected
+    # Returned hints are copies; mutating one must not corrupt the registry.
+    mutated = tool_annotations("pbi_catalog_status")
+    mutated["readOnlyHint"] = False
+    assert tool_annotations("pbi_catalog_status")["readOnlyHint"] is True
+
+
+def test_tool_annotations_reject_unknown_tool():
+    with pytest.raises(KeyError):
+        tool_annotations("pbi_not_a_tool")
+
+
+def test_error_results_set_is_error_and_preserve_json_payload(server):
+    ok = call_raw(server, "pbi_catalog_status")
+    assert not ok.is_error
+    assert json.loads(ok.content[0].text)["status"] == "ok"
+
+    invalid = call_raw(server, "pbi_dataset_360", {"dataset": "   "})
+    assert invalid.is_error is True
+    assert json.loads(invalid.content[0].text)["error"] == "invalid_dataset"
+
+    probe = call_raw(server, "pbi_probe_dataset", {"dataset": "ds-xlsx"})
+    assert probe.is_error is True
+    probe_payload = json.loads(probe.content[0].text)
+    assert probe_payload["status"] == "source_unavailable"
+    assert probe_payload["error"] == "live_probes_disabled"
+
+    memory = call_raw(
+        server,
+        "pbi_memory_record",
+        {
+            "case_id": "pbi_20261218_new_case_timeout",
+            "status": "pending",
+            "component": "dataset",
+            "operation": "refresh:refresh_failed",
+            "error_code": "timeout",
+            "evidence_ref": "fabric_inventory.json:ds-new:req",
+        },
+    )
+    assert memory.is_error is True
+    memory_payload = json.loads(memory.content[0].text)
+    assert memory_payload["status"] == "source_unavailable"
+    assert memory_payload["error"] == "memory_write_disabled"
+
+
+def test_main_version_prints_version_and_exits_zero(capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--version"])
+    assert excinfo.value.code == 0
+    assert capsys.readouterr().out.strip() == f"pbi-monitor-reader {__version__}"
+
+
+def test_main_check_returns_zero_when_catalog_ok(home, capsys):
+    assert main(["--check"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "ok"
+
+
+def test_main_check_returns_one_when_inventory_missing(tmp_path, monkeypatch, capsys):
+    for key in (
+        "PBIMON_ROOT",
+        "PBI_GRAPH_DB",
+        "PBI_MEMORY_DB",
+        "PBIMON_DB_PATH",
+        "PBIMON_STATE_DIR",
+        "PBIMON_INVENTORY_PATH",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("PBI_MONITOR_HOME", str(tmp_path / "empty-home"))
+    assert main(["--check"]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "inventory_missing"

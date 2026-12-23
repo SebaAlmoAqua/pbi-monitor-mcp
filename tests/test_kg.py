@@ -235,6 +235,113 @@ def test_graph_impact_blast_radius_lineage_and_shortest_path(tmp_path):
         graph_impact(manifest, "ds-sql", max_depth=99)
 
 
+def test_hub_classification_marks_hub_kinds_and_high_degree_nodes():
+    from pbi_monitor_reader.kg_traversal import (
+        DEFAULT_HUB_DEGREE_THRESHOLD,
+        HUB_KINDS,
+        is_hub_node,
+    )
+
+    assert HUB_KINDS == frozenset({"workspace", "gateway", "sql_host"})
+    assert is_hub_node("gateway", 0)
+    assert is_hub_node("sql_host", 1)
+    assert is_hub_node("workspace", 1)
+    assert not is_hub_node("dataset", 2)
+    assert is_hub_node("dataset", DEFAULT_HUB_DEGREE_THRESHOLD)
+    assert is_hub_node("dataset", 2, degree_threshold=2)
+
+
+def test_graph_impact_hub_gating_blocks_intermediate_gateway_by_default(tmp_path):
+    manifest = _write_graph(tmp_path)
+
+    blocked = graph_impact(manifest, "ds-syn", mode="both", max_depth=3)
+    assert blocked["status"] == "ok"
+    assert blocked["include_hubs"] is False
+    blocked_ids = {node["node_id"] for node in blocked["nodes"]}
+    assert "gateway:gw-2" in blocked_ids
+    assert "workspace:AQ_IND_MAG_Reportes" in blocked_ids
+    assert "dataset:ds-xlsx" not in blocked_ids
+    assert "gateway:gw-2" in blocked["hub_skipped"]
+    assert "workspace:AQ_IND_MAG_Reportes" in blocked["hub_skipped"]
+    assert blocked["hub_skipped"] == sorted(blocked["hub_skipped"])
+    assert blocked["edges_examined"] > 0
+
+    allowed = graph_impact(
+        manifest, "ds-syn", mode="both", max_depth=3, include_hubs=True
+    )
+    assert allowed["status"] == "ok"
+    assert allowed["include_hubs"] is True
+    allowed_ids = {node["node_id"] for node in allowed["nodes"]}
+    assert "dataset:ds-xlsx" in allowed_ids
+    assert "gateway:gw-2" in allowed_ids
+    assert allowed["hub_skipped"] == []
+    assert allowed["edges_examined"] > 0
+
+
+def test_graph_impact_shortest_path_respects_hub_gating(tmp_path):
+    manifest = _write_graph(tmp_path)
+
+    blocked = graph_impact(
+        manifest,
+        "ds-syn",
+        mode="shortest_path",
+        target_node_id="dataset:ds-xlsx",
+    )
+    assert blocked["status"] == "no_path"
+    assert blocked["path"] == []
+    assert "gateway:gw-2" in blocked["hub_skipped"]
+    assert blocked["hub_skipped"] == sorted(blocked["hub_skipped"])
+    assert blocked["edges_examined"] > 0
+
+    allowed = graph_impact(
+        manifest,
+        "ds-syn",
+        mode="shortest_path",
+        target_node_id="dataset:ds-xlsx",
+        include_hubs=True,
+    )
+    assert allowed["status"] == "ok"
+    assert allowed["path"] == [
+        "dataset:ds-syn",
+        "gateway:gw-2",
+        "dataset:ds-xlsx",
+    ]
+    assert len(allowed["edges"]) == 2
+    assert allowed["hub_skipped"] == []
+    assert allowed["edges_examined"] > 0
+
+    to_hub = graph_impact(
+        manifest,
+        "ds-syn",
+        mode="shortest_path",
+        target_node_id="gateway:gw-2",
+    )
+    assert to_hub["status"] == "ok"
+    assert to_hub["path"] == ["dataset:ds-syn", "gateway:gw-2"]
+    assert "gateway:gw-2" not in to_hub["hub_skipped"]
+
+
+def test_graph_impact_expands_from_start_hub_without_include_hubs(tmp_path):
+    manifest = _write_graph(tmp_path)
+
+    host = graph_impact(
+        manifest, "sql_host:172.18.121.125", mode="reverse", max_depth=3
+    )
+    assert host["status"] == "ok"
+    host_ids = {node["node_id"] for node in host["nodes"]}
+    assert "sql_object:historico_magallanes.proc_packs" in host_ids
+    assert "model_table:ds-sql:Consumo PST" in host_ids
+    assert "dataset:ds-sql" in host_ids
+    assert host["hub_skipped"] == []
+    assert host["edges_examined"] > 0
+
+    gateway = graph_impact(manifest, "gateway:gw-2", mode="reverse", max_depth=1)
+    assert gateway["status"] == "ok"
+    gateway_ids = {node["node_id"] for node in gateway["nodes"]}
+    assert {"dataset:ds-syn", "dataset:ds-xlsx"} <= gateway_ids
+    assert gateway["hub_skipped"] == []
+
+
 def test_manifest_with_mismatched_hash_is_rejected(tmp_path):
     summary = build_and_write(
         _write_inventory(tmp_path, SAMPLE_INVENTORY), tmp_path / "graph"
@@ -246,6 +353,13 @@ def test_manifest_with_mismatched_hash_is_rejected(tmp_path):
     with pytest.raises(GraphStoreError):
         with open_graph_readonly(manifest):
             pass
+
+
+def _write_graph(tmp_path: Path) -> Path:
+    summary = build_and_write(
+        _write_inventory(tmp_path, SAMPLE_INVENTORY), tmp_path / "graph"
+    )
+    return Path(summary["manifest_path"])
 
 
 def _write_inventory(tmp_path: Path, inventory: dict) -> Path:

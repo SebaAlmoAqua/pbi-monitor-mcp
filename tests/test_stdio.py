@@ -62,6 +62,80 @@ PLAYBOOK_SEARCH = {
     "method": "tools/call",
     "params": {"name": "pbi_playbook_search", "arguments": {}},
 }
+PROBE_BLOCKED = {
+    "jsonrpc": "2.0",
+    "id": 8,
+    "method": "tools/call",
+    "params": {"name": "pbi_probe_dataset", "arguments": {"dataset": "ds-xlsx"}},
+}
+INVALID_DATASET = {
+    "jsonrpc": "2.0",
+    "id": 9,
+    "method": "tools/call",
+    "params": {"name": "pbi_dataset_360", "arguments": {"dataset": "   "}},
+}
+MEMORY_WRITE_BLOCKED = {
+    "jsonrpc": "2.0",
+    "id": 10,
+    "method": "tools/call",
+    "params": {
+        "name": "pbi_memory_record",
+        "arguments": {
+            "case_id": "pbi_20261218_new_case_timeout",
+            "status": "pending",
+            "component": "dataset",
+            "operation": "refresh:refresh_failed",
+            "error_code": "timeout",
+            "evidence_ref": "fabric_inventory.json:ds-new:req",
+        },
+    },
+}
+
+_LOCAL_READ_ONLY = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+_LIVE_READ_ONLY = {**_LOCAL_READ_ONLY, "openWorldHint": True}
+_LOCAL_APPEND = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": False,
+}
+_MONITOR_CYCLE = {**_LOCAL_APPEND, "openWorldHint": True}
+
+EXPECTED_ANNOTATIONS = {
+    **{
+        name: _LOCAL_READ_ONLY
+        for name in (
+            "pbi_catalog_status",
+            "pbi_datasets_list",
+            "pbi_dataset_360",
+            "pbi_refresh_failures",
+            "pbi_graph_status",
+            "pbi_graph_search",
+            "pbi_graph_neighbors",
+            "pbi_graph_impact",
+            "pbi_memory_search",
+            "pbi_playbook_search",
+        )
+    },
+    **{
+        name: _LIVE_READ_ONLY
+        for name in (
+            "pbi_probe_dataset",
+            "pbi_workspace_capabilities",
+            "pbi_excel_access",
+        )
+    },
+    **{
+        name: _LOCAL_APPEND
+        for name in ("pbi_memory_record", "pbi_playbook_record")
+    },
+    "pbi_run_monitor": _MONITOR_CYCLE,
+}
 
 
 def _send(process, message):
@@ -193,9 +267,13 @@ def test_stdio_server_lists_and_calls_core_tools(tmp_path):
             "pbi_playbook_record",
         }
         assert len(tools) == 16
+        annotations_by_name = {tool["name"]: tool.get("annotations") for tool in tools}
+        assert annotations_by_name == EXPECTED_ANNOTATIONS
 
         _send(process, CATALOG_STATUS)
-        status = _payload(_reply(process, 3))
+        catalog_reply = _reply(process, 3)
+        assert catalog_reply["result"].get("isError") is not True
+        status = _payload(catalog_reply)
         assert status["status"] == "ok"
         assert status["dataset_count"] == 3
         assert status["account"] == "reportes.magallanes@aquachile.com"
@@ -223,6 +301,25 @@ def test_stdio_server_lists_and_calls_core_tools(tmp_path):
         assert playbooks["status"] == "ok"
         assert len(playbooks["items"]) == 4
         assert all(item["status"] == "confirmed" for item in playbooks["items"])
+
+        _send(process, PROBE_BLOCKED)
+        probe_reply = _reply(process, 8)
+        assert probe_reply["result"]["isError"] is True
+        probe_payload = _payload(probe_reply)
+        assert probe_payload["status"] == "source_unavailable"
+        assert probe_payload["error"] == "live_probes_disabled"
+
+        _send(process, INVALID_DATASET)
+        invalid_reply = _reply(process, 9)
+        assert invalid_reply["result"]["isError"] is True
+        assert _payload(invalid_reply)["error"] == "invalid_dataset"
+
+        _send(process, MEMORY_WRITE_BLOCKED)
+        memory_reply = _reply(process, 10)
+        assert memory_reply["result"]["isError"] is True
+        memory_payload = _payload(memory_reply)
+        assert memory_payload["status"] == "source_unavailable"
+        assert memory_payload["error"] == "memory_write_disabled"
     finally:
         stderr = _cleanup(process)
         assert process.returncode == 0, stderr

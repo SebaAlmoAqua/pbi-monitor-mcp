@@ -292,9 +292,12 @@ class PBIMonitorAdapter:
         if not db_path.exists():
             return counts
         try:
+            from contextlib import closing
             import sqlite3
 
-            with sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5.0) as db:
+            with closing(
+                sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5.0)
+            ) as db:
                 rows = db.execute(
                     """
                     SELECT status, COUNT(*)

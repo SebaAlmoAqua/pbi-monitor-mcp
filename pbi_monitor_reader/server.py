@@ -22,10 +22,14 @@ state lives outside the repository under ``~/.pbi-monitor-mcp`` (override with
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
+import functools
+import json
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import WithJsonSchema
 
 from . import __version__
@@ -67,6 +71,7 @@ from .playbook_sqlite import (
     record_playbook_revision,
     search_playbooks_readonly,
 )
+from .tool_meta import tool_annotations
 
 INSTRUCTIONS = (
     "Read-only Power BI refresh monitor and incident triage server. Use "
@@ -118,6 +123,48 @@ _OptionalTextList = Annotated[
 ]
 
 
+# ponytail: annotations + payload-preserving isError only; add outputSchema/structuredContent only when a typed client requires it
+_ERROR_STATUSES = frozenset(
+    {"source_error", "source_timeout", "source_unavailable", "unavailable", "error"}
+)
+
+
+def _wrap_tool_result(payload: Any) -> Any:
+    if not isinstance(payload, dict):
+        return payload
+    is_error = bool(payload.get("error")) or (
+        payload.get("status") in _ERROR_STATUSES
+    )
+    if not is_error:
+        return payload
+    return CallToolResult(
+        content=[
+            TextContent(
+                type="text",
+                text=json.dumps(payload, indent=2, ensure_ascii=False),
+            )
+        ],
+        is_error=True,
+    )
+
+
+def _tool_result(func: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return _wrap_tool_result(func(*args, **kwargs))
+
+    return wrapper
+
+
+def _reconfigure_stdio() -> None:
+    """Force UTF-8 stdout/stderr when the host streams support it."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
 def _err(code: str, detail: str) -> dict[str, Any]:
     return {"error": code, "detail": detail}
 
@@ -158,8 +205,10 @@ def build_server(
             "Report PBI monitor catalog status: inventory timestamp, monitored "
             "account, workspace/dataset/source counts by kind, dataset health "
             "counts, incident counts, and auth/switch status."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_catalog_status")),
     )
+    @_tool_result
     def pbi_catalog_status() -> dict:
         try:
             return server_adapter.catalog_status()
@@ -170,8 +219,10 @@ def build_server(
         description=(
             "List published Power BI datasets filterable by workspace, health "
             "status (failed, stale, never_refreshed, ok, all), and source_kind."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_datasets_list")),
     )
+    @_tool_result
     def pbi_datasets_list(
         workspace: _OptionalString = None,
         status: _ToolString = "all",
@@ -198,8 +249,10 @@ def build_server(
             "Return a complete dossier for one dataset (name or id): workspace, "
             "reports, schedule, last refresh + parsed error, datasources, parsed "
             "M sources, latest probe results, open incidents, and staged fix path."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_dataset_360")),
     )
+    @_tool_result
     def pbi_dataset_360(dataset: _ToolString) -> dict:
         if not isinstance(dataset, str) or not dataset.strip():
             return _err("invalid_dataset", "dataset must be a non-empty dataset name or id")
@@ -212,8 +265,10 @@ def build_server(
         description=(
             "Rank failing and stale datasets with classified cause_code, "
             "resolution_code, error details, staleness age, and probe failures."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_refresh_failures")),
     )
+    @_tool_result
     def pbi_refresh_failures(
         workspace: _OptionalString = None,
         max_rows: _ToolInt = 50,
@@ -234,8 +289,10 @@ def build_server(
             "Run live read-only upstream probes on demand for one dataset "
             "(kind optional: sql, synapse, sharepoint_excel). Requires "
             "PBI_LIVE_PROBES=1; never writes to any production source."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_probe_dataset")),
     )
+    @_tool_result
     def pbi_probe_dataset(
         dataset: _ToolString,
         kind: _OptionalString = None,
@@ -256,8 +313,12 @@ def build_server(
             "assignments, updateDefinition support, daily refresh limit, and "
             "recommended write path (update_definition or desktop_publish). "
             "Optional workspace filter matches name or id substring."
-        )
+        ),
+        annotations=ToolAnnotations(
+            **tool_annotations("pbi_workspace_capabilities")
+        ),
     )
+    @_tool_result
     def pbi_workspace_capabilities(workspace: _OptionalString = None) -> dict:
         if workspace is not None and not isinstance(workspace, str):
             return _err("invalid_workspace", "workspace must be a string")
@@ -273,8 +334,10 @@ def build_server(
             "closes a temporary non-persistent workbook session to test write "
             "access; never edits cells or content. Requires PBI_LIVE_PROBES=1, "
             "and probe_write additionally requires PBI_WRITE_PROBE=1."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_excel_access")),
     )
+    @_tool_result
     def pbi_excel_access(
         url: _ToolString,
         probe_write: _ToolBool = False,
@@ -295,8 +358,10 @@ def build_server(
             "reports, and rebuild the Knowledge Graph snapshot. External "
             "collection is skipped by default (skip_collect=true); probes run "
             "only when PBI_LIVE_PROBES=1."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_run_monitor")),
     )
+    @_tool_result
     def pbi_run_monitor(
         skip_collect: _ToolBool = True,
         workspace: _OptionalString = None,
@@ -327,8 +392,10 @@ def build_server(
             "Report the local PBI Knowledge Graph snapshot status: schema "
             "version, graph hash, build time, node/edge counts by kind. "
             "Read-only; never creates store files."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_graph_status")),
     )
+    @_tool_result
     def pbi_graph_status() -> dict:
         try:
             payload = dict(graph_status(graph_db_path(env_map())))
@@ -347,8 +414,10 @@ def build_server(
             "datasets, model tables, SQL hosts/objects, Synapse views, "
             "SharePoint files, Excel sheets, PBI datasets, gateways, and other "
             "sources using FTS5 plus exact/substring matching."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_graph_search")),
     )
+    @_tool_result
     def pbi_graph_search(
         query: _ToolString,
         kind: _OptionalString = None,
@@ -374,8 +443,10 @@ def build_server(
         description=(
             "List direct incoming/outgoing Knowledge Graph edges for one node "
             "id with optional direction (in, out, both) and edge_kind filter."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_graph_neighbors")),
     )
+    @_tool_result
     def pbi_graph_neighbors(
         node_id: _ToolString,
         direction: _ToolString = "both",
@@ -407,8 +478,10 @@ def build_server(
             "IND.vMB51Consumos, or CONTRASTACION BALANZAS DINAMICAS MAGALLANES.xlsx. "
             "Returns impacted model_table, dataset, report, workspace, and "
             "cross_kg_ref metadata for Innova/Synapse pivots."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_graph_impact")),
     )
+    @_tool_result
     def pbi_graph_impact(
         node_id: _ToolString,
         mode: _ToolString = "reverse",
@@ -450,8 +523,10 @@ def build_server(
             "status, case_id, or text, with optional full case history "
             "(include_history requires case_id). Historical precedent only; "
             "never proves current root cause."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_memory_search")),
     )
+    @_tool_result
     def pbi_memory_search(
         case_id: _OptionalString = None,
         dataset: _OptionalString = None,
@@ -505,8 +580,10 @@ def build_server(
             "rejected). Confirmed and rejected revisions require snake_case "
             "cause_code/resolution_code and decided_by='human'; pending "
             "revisions leave them NULL. Requires PBI_MEMORY_WRITE=1."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_memory_record")),
     )
+    @_tool_result
     def pbi_memory_record(
         case_id: _ToolString,
         status: _ToolString,
@@ -592,8 +669,10 @@ def build_server(
             "revisions) by cause_code, source_kind, or keyword. Playbooks are "
             "routing hints only; never prove live state or authorize writes to "
             "production sources or Power BI Service."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_playbook_search")),
     )
+    @_tool_result
     def pbi_playbook_search(
         cause_code: _OptionalString = None,
         source_kind: _OptionalString = None,
@@ -639,8 +718,10 @@ def build_server(
             "rejected). Pending revisions use decided_by='agent'; confirmed "
             "and rejected require decided_by='human'. Requires "
             "PBI_MEMORY_WRITE=1."
-        )
+        ),
+        annotations=ToolAnnotations(**tool_annotations("pbi_playbook_record")),
     )
+    @_tool_result
     def pbi_playbook_record(
         playbook_key: _ToolString,
         title: _ToolString,
@@ -692,20 +773,42 @@ def build_server(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="pbi-monitor-reader", description=__doc__
+    _reconfigure_stdio()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"pbi-monitor-reader {__version__}",
     )
     parser.add_argument(
         "--check",
         action="store_true",
         help="print catalog status JSON and exit without starting the MCP stdio loop",
     )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="run with a deterministic offline synthetic catalog (no credentials or live calls)",
+    )
     args = parser.parse_args(argv if argv is not None else None)
-    if args.check:
-        import json
+    if args.demo:
+        import tempfile
+        from pathlib import Path
 
-        print(json.dumps(PBIMonitorAdapter().catalog_status(), ensure_ascii=False, indent=2))
-        return 0
+        from .demo import build_demo_adapter
+
+        with tempfile.TemporaryDirectory(prefix="pbi-monitor-demo-") as tmp_dir:
+            adapter = build_demo_adapter(Path(tmp_dir))
+            if args.check:
+                status = adapter.catalog_status()
+                print(json.dumps(status, ensure_ascii=False, indent=2))
+                return 0 if status.get("status") == "ok" else 1
+            build_server(adapter=adapter).run()
+            return 0
+    if args.check:
+        status = PBIMonitorAdapter().catalog_status()
+        print(json.dumps(status, ensure_ascii=False, indent=2))
+        return 0 if status.get("status") == "ok" else 1
     build_server().run()
     return 0
 

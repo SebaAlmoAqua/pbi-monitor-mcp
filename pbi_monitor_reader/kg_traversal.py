@@ -21,6 +21,18 @@ MAX_DEPTH_LIMIT = 6
 DEFAULT_MAX_DEPTH = 4
 DEFAULT_MAX_NODES = 200
 MAX_NODES_LIMIT = 300
+HUB_KINDS = frozenset({"workspace", "gateway", "sql_host"})
+DEFAULT_HUB_DEGREE_THRESHOLD = 20
+
+
+def is_hub_node(
+    kind: str,
+    traversal_degree: int,
+    *,
+    degree_threshold: int = DEFAULT_HUB_DEGREE_THRESHOLD,
+) -> bool:
+    """Return whether a node is a hub kind or has high traversal degree."""
+    return kind in HUB_KINDS or traversal_degree >= degree_threshold
 
 
 def validate_mode(mode: object) -> str:
@@ -86,6 +98,17 @@ def _impact_summary(nodes: list[dict[str, Any]]) -> dict[str, int]:
     return dict(sorted(Counter(node["kind"] for node in nodes).items()))
 
 
+def _traversal_degree(
+    outgoing: dict[str, list[dict[str, Any]]],
+    incoming: dict[str, list[dict[str, Any]]],
+    node_id: str,
+) -> int:
+    neighbors = {edge["target_id"] for edge in outgoing.get(node_id, ())}
+    neighbors.update(edge["source_id"] for edge in incoming.get(node_id, ()))
+    neighbors.discard(node_id)
+    return len(neighbors)
+
+
 def _empty(
     status: str,
     *,
@@ -112,6 +135,8 @@ def _empty(
         "impact_summary": {},
         "candidates": candidates or [],
         "truncated": False,
+        "hub_skipped": [],
+        "edges_examined": 0,
         "max_depth": depth,
         "max_nodes": nodes_limit,
         "include_hubs": include_hubs,
@@ -125,11 +150,14 @@ def _traverse(
     mode: str,
     max_depth: int,
     max_nodes: int,
+    include_hubs: bool,
 ) -> dict[str, Any]:
     outgoing, incoming = _adjacency(data)
     visited: set[str] = {start_id}
     nodes: dict[str, dict[str, Any]] = {start_id: data.nodes[start_id]}
     edges: dict[tuple[str, str, str], dict[str, Any]] = {}
+    hub_skipped: set[str] = set()
+    edges_examined = 0
     truncated = False
     queue: deque[tuple[str, int]] = deque([(start_id, 0)])
 
@@ -159,7 +187,15 @@ def _traverse(
         current, depth = queue.popleft()
         if depth >= max_depth:
             continue
-        if data.nodes[current]["kind"] == "workspace":
+        if (
+            current != start_id
+            and not include_hubs
+            and is_hub_node(
+                data.nodes[current]["kind"],
+                _traversal_degree(outgoing, incoming, current),
+            )
+        ):
+            hub_skipped.add(current)
             continue
         steps: list[tuple[str, dict[str, Any]]] = []
         if mode in ("forward", "both"):
@@ -171,10 +207,12 @@ def _traverse(
         for neighbor_id, edge in sorted(
             steps, key=lambda item: (item[0], item[1]["kind"])
         ):
+            edges_examined += 1
             try_visit(neighbor_id, depth, edge)
         if mode == "reverse":
             for edge in outgoing.get(current, ()):
                 if edge["kind"] == "belongs_to_workspace":
+                    edges_examined += 1
                     try_visit(edge["target_id"], depth, edge)
 
     ordered_nodes = [nodes[node_id] for node_id in sorted(nodes)]
@@ -187,6 +225,8 @@ def _traverse(
         "steps": [],
         "impact_summary": _impact_summary(ordered_nodes),
         "truncated": truncated,
+        "hub_skipped": sorted(hub_skipped),
+        "edges_examined": edges_examined,
     }
 
 
@@ -196,6 +236,7 @@ def _shortest_path(
     target_id: str,
     max_depth: int,
     max_nodes: int,
+    include_hubs: bool,
 ) -> dict[str, Any]:
     outgoing, incoming = _adjacency(data)
     if start_id == target_id:
@@ -208,11 +249,15 @@ def _shortest_path(
             "steps": [],
             "impact_summary": _impact_summary([node]),
             "truncated": False,
+            "hub_skipped": [],
+            "edges_examined": 0,
         }
     visited: set[str] = {start_id}
     queue: deque[tuple[str, int, list[str], list[dict[str, Any]]]] = deque(
         [(start_id, 0, [start_id], [])]
     )
+    hub_skipped: set[str] = set()
+    edges_examined = 0
     truncated = False
     while queue:
         current, depth, path_nodes, path_steps = queue.popleft()
@@ -240,6 +285,7 @@ def _shortest_path(
         ):
             neighbor_id = step["neighbor_id"]
             edge = step["edge"]
+            edges_examined += 1
             if neighbor_id in visited or neighbor_id not in data.nodes:
                 continue
             if len(visited) >= max_nodes:
@@ -279,7 +325,16 @@ def _shortest_path(
                     "steps": new_steps,
                     "impact_summary": _impact_summary(nodes_payload),
                     "truncated": truncated,
+                    "hub_skipped": sorted(hub_skipped),
+                    "edges_examined": edges_examined,
                 }
+            if not include_hubs and is_hub_node(
+                data.nodes[neighbor_id]["kind"],
+                _traversal_degree(outgoing, incoming, neighbor_id),
+            ):
+                visited.add(neighbor_id)
+                hub_skipped.add(neighbor_id)
+                continue
             visited.add(neighbor_id)
             queue.append((neighbor_id, depth + 1, new_nodes, new_steps))
     return {
@@ -290,6 +345,8 @@ def _shortest_path(
         "steps": [],
         "impact_summary": {},
         "truncated": truncated,
+        "hub_skipped": sorted(hub_skipped),
+        "edges_examined": edges_examined,
     }
 
 
@@ -358,10 +415,17 @@ def graph_impact(
                 candidates=target_resolved.get("candidates") or [],
             )
         result = _shortest_path(
-            data, start_id, str(target_resolved["node_id"]), depth_limit, node_limit
+            data,
+            start_id,
+            str(target_resolved["node_id"]),
+            depth_limit,
+            node_limit,
+            hubs_flag,
         )
     else:
-        result = _traverse(data, start_id, normalized_mode, depth_limit, node_limit)
+        result = _traverse(
+            data, start_id, normalized_mode, depth_limit, node_limit, hubs_flag
+        )
     return {
         "status": result["status"],
         "mode": normalized_mode,
@@ -377,6 +441,8 @@ def graph_impact(
         "impact_summary": result["impact_summary"],
         "candidates": [],
         "truncated": result["truncated"],
+        "hub_skipped": result["hub_skipped"],
+        "edges_examined": result["edges_examined"],
         "max_depth": depth_limit,
         "max_nodes": node_limit,
         "include_hubs": hubs_flag,
