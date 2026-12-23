@@ -160,6 +160,8 @@ pbi-monitor status --format json
 pbi-monitor incidents list --status pending --format json
 pbi-monitor incidents show <case_id>
 pbi-monitor incidents resolve <case_id> --cause <code> --resolution <code> --notes "..."
+pbi-monitor pbip analyze <carpeta_pbip>
+pbi-monitor pbip diff <carpeta_pbip> <definitions_exportadas>
 ```
 
 - Registro MCP: nombre `pbi-monitor-reader`, comando `pbi-monitor-mcp` (o `python -m pbi_monitor_reader.server` con `PYTHONPATH`), env opcionales `PBI_MONITOR_HOME`, `PBI_LIVE_PROBES=1`, `PBI_WRITE_PROBE=1`, `PBI_MEMORY_WRITE=1`.

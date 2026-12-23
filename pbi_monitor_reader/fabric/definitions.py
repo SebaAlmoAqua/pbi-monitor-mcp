@@ -8,6 +8,7 @@ workbooks, files, SharePoint lists and Power BI dataset shortcuts).
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import shutil
@@ -360,6 +361,74 @@ def _parse_partition(block_lines: list[str], partition_type: str) -> dict[str, A
     return result
 
 
+_COLUMN_REF_RE = re.compile(
+    r"(?:'((?:[^']|'')+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_.]*))\s*\[\s*([^\]]*?)\s*\]"
+)
+_BRACKET_REF_RE = re.compile(r"\[([^\]]+)\]")
+_PROPERTY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(.*)$")
+
+
+_TMDL_NON_DAX_PREFIXES = ("annotation ", "///")
+
+
+def _split_table_column(value: str) -> tuple[str, str] | None:
+    """Split a TMDL ``Table.Column`` reference (table may be single-quoted)."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.startswith("'"):
+        table, end = _parse_tmdl_identifier(text)
+        rest = text[end:].strip()
+        if not rest.startswith("."):
+            return None
+        column = rest[1:].strip()
+    else:
+        table, sep, column = text.rpartition(".")
+        if not sep:
+            return None
+    table, column = table.strip(), column.strip()
+    return (table, column) if table and column else None
+
+
+def _measure_references(
+    expression: str,
+    measure_names: dict[str, str],
+    self_name: str,
+) -> tuple[list[str], list[str]]:
+    """Resolve [Measure] and Table[Column] references in a DAX expression."""
+    columns: list[str] = []
+    seen_columns: set[str] = set()
+    column_spans: list[tuple[int, int]] = []
+    for match in _COLUMN_REF_RE.finditer(expression):
+        column_spans.append((match.start(), match.end()))
+        column = match.group(4).strip()
+        if match.group(1) is not None:
+            table_ref = "'" + match.group(1).replace("''", "'") + "'"
+        elif match.group(2) is not None:
+            table_ref = f'"{match.group(2)}"'
+        else:
+            table_ref = match.group(3)
+        ref = f"{table_ref}[{column}]"
+        key = ref.casefold()
+        if key not in seen_columns:
+            seen_columns.add(key)
+            columns.append(ref)
+
+    measures: list[str] = []
+    seen_measures: set[str] = set()
+    self_key = self_name.casefold()
+    for match in _BRACKET_REF_RE.finditer(expression):
+        if any(start <= match.start() < end for start, end in column_spans):
+            continue
+        canonical = measure_names.get(match.group(1).strip().casefold())
+        if canonical is None or canonical.casefold() == self_key:
+            continue
+        if canonical.casefold() not in seen_measures:
+            seen_measures.add(canonical.casefold())
+            measures.append(canonical)
+    return measures, columns
+
+
 def _parse_table_file(path: Path) -> dict[str, Any] | None:
     try:
         text = path.read_text(encoding="utf-8-sig", errors="replace")
@@ -368,6 +437,8 @@ def _parse_table_file(path: Path) -> dict[str, Any] | None:
     lines = text.splitlines()
     table_name: str | None = None
     columns: list[str] = []
+    tmdl_columns: list[dict[str, Any]] = []
+    measures: list[dict[str, Any]] = []
     partitions: list[dict[str, Any]] = []
 
     i = 0
@@ -382,8 +453,19 @@ def _parse_table_file(path: Path) -> dict[str, Any] | None:
         indent = _indent(line)
         stripped = line.strip()
         if indent == 1 and stripped.startswith("column "):
-            name, _ = _parse_tmdl_identifier(stripped[len("column ") :])
-            source_col: str | None = None
+            rest = stripped[len("column ") :]
+            name, end = _parse_tmdl_identifier(rest)
+            after = rest[end:].strip()
+            tmdl_column: dict[str, Any] = {
+                "name": name,
+                "data_type": None,
+                "source_column": None,
+                "is_hidden": False,
+                "expression": None,
+            }
+            expr_parts: list[str] = []
+            if after.startswith("=") and after[1:].strip():
+                expr_parts.append(after[1:].strip())
             j = i + 1
             while j < len(lines):
                 nxt = lines[j]
@@ -392,12 +474,87 @@ def _parse_table_file(path: Path) -> dict[str, Any] | None:
                     continue
                 if _indent(nxt) <= 1:
                     break
-                if nxt.strip().startswith("sourceColumn:"):
-                    raw = nxt.strip()[len("sourceColumn:") :]
-                    source_col = _property_value(raw)
+                s = nxt.strip()
+                if s == "isHidden":
+                    tmdl_column["is_hidden"] = True
+                    j += 1
+                    continue
+                if s.startswith(_TMDL_NON_DAX_PREFIXES):
+                    j += 1
+                    continue
+                prop = _PROPERTY_RE.match(s)
+                key = prop.group(1).casefold() if prop else ""
+                if key == "datatype":
+                    tmdl_column["data_type"] = _property_value(prop.group(2)) or None
+                elif key == "sourcecolumn":
+                    tmdl_column["source_column"] = _property_value(prop.group(2)) or None
+                elif key == "ishidden":
+                    tmdl_column["is_hidden"] = _property_value(prop.group(2)).casefold() == "true"
+                elif key == "expression":
+                    if prop.group(2).strip():
+                        expr_parts.append(prop.group(2).strip())
+                elif prop and ":" in s.split("=", 1)[0]:
+                    # Other colon properties (summarizeBy, ...) are not DAX.
+                    pass
+                else:
+                    expr_parts.append(nxt)
                 j += 1
+            if expr_parts and any(part.strip() for part in expr_parts):
+                tmdl_column["expression"] = _dedent_tabs(expr_parts)
+            tmdl_columns.append(tmdl_column)
+            source_col = tmdl_column["source_column"]
             if source_col and source_col not in columns:
                 columns.append(source_col)
+            i = j
+            continue
+        if indent == 1 and stripped.startswith("measure "):
+            rest = stripped[len("measure ") :]
+            name, end = _parse_tmdl_identifier(rest)
+            after = rest[end:].strip()
+            expr_parts = []
+            if after.startswith("=") and after[1:].strip():
+                expr_parts.append(after[1:].strip())
+            measure: dict[str, Any] = {
+                "name": name,
+                "expression": "",
+                "format_string": None,
+                "is_hidden": False,
+                "referenced_measures": [],
+                "referenced_columns": [],
+            }
+            j = i + 1
+            while j < len(lines):
+                nxt = lines[j]
+                if not nxt.strip():
+                    j += 1
+                    continue
+                s = nxt.strip()
+                prop = _PROPERTY_RE.match(s)
+                key = prop.group(1).casefold() if prop else ""
+                if key in {"formatstring", "ishidden"} and _indent(nxt) >= 1:
+                    if key == "formatstring":
+                        measure["format_string"] = _property_value(prop.group(2)) or None
+                    else:
+                        measure["is_hidden"] = _property_value(prop.group(2)).casefold() == "true"
+                    j += 1
+                    continue
+                if _indent(nxt) <= 1:
+                    break
+                if s == "isHidden":
+                    measure["is_hidden"] = True
+                    j += 1
+                    continue
+                if s.startswith(_TMDL_NON_DAX_PREFIXES):
+                    j += 1
+                    continue
+                if prop and ":" in s:
+                    j += 1
+                    continue
+                expr_parts.append(nxt)
+                j += 1
+            if expr_parts:
+                measure["expression"] = _dedent_tabs(expr_parts)
+            measures.append(measure)
             i = j
             continue
         if indent == 1 and stripped.startswith("partition "):
@@ -428,7 +585,13 @@ def _parse_table_file(path: Path) -> dict[str, Any] | None:
 
     if table_name is None:
         table_name = path.stem
-    return {"table_name": table_name, "columns": columns, "partitions": partitions}
+    return {
+        "table_name": table_name,
+        "columns": columns,
+        "partitions": partitions,
+        "tmdl_columns": tmdl_columns,
+        "measures": measures,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -806,12 +969,31 @@ def parse_model_definition(model_dir: str | Path) -> list[dict[str, Any]]:
         return []
 
     expressions = _parse_expressions(definition_dir)
-    sources: list[dict[str, Any]] = []
-
+    tables: list[dict[str, Any]] = []
     for path in sorted(tables_dir.glob("*.tmdl"), key=lambda p: p.name.casefold()):
         table = _parse_table_file(path)
-        if table is None:
-            continue
+        if table is not None:
+            tables.append(table)
+
+    measure_names: dict[str, str] = {}
+    for table in tables:
+        for measure in table["measures"]:
+            measure_names.setdefault(measure["name"].casefold(), measure["name"])
+    for table in tables:
+        for measure in table["measures"]:
+            refs, cols = _measure_references(measure["expression"], measure_names, measure["name"])
+            measure["referenced_measures"] = refs
+            measure["referenced_columns"] = cols
+
+    def attach(entry: dict[str, Any], table: dict[str, Any]) -> dict[str, Any]:
+        entry["tmdl_columns"] = copy.deepcopy(table["tmdl_columns"])
+        entry["measures"] = copy.deepcopy(table["measures"])
+        return entry
+
+    sources: list[dict[str, Any]] = []
+
+    for table in tables:
+        emitted_before = len(sources)
         table_name = table["table_name"]
         raw_columns = table["columns"]
         for partition in table["partitions"]:
@@ -828,8 +1010,7 @@ def parse_model_definition(model_dir: str | Path) -> list[dict[str, Any]]:
                 expr_name = partition.get("expression_source")
                 chunks = _collect_table_chunks("", [expr_name] if expr_name else [], expressions)
                 if not chunks:
-                    entry = _base_source(table_name, raw_columns)
-                    sources.append(entry)
+                    sources.append(attach(_base_source(table_name, raw_columns), table))
                     continue
             else:
                 continue
@@ -837,9 +1018,94 @@ def parse_model_definition(model_dir: str | Path) -> list[dict[str, Any]]:
             if not chunks:
                 continue
             columns = _filter_source_columns(raw_columns, chunks)
-            sources.extend(_extract_connectors_for_table(table_name, columns, chunks))
+            for entry in _extract_connectors_for_table(table_name, columns, chunks):
+                sources.append(attach(entry, table))
+
+        if len(sources) == emitted_before and table["measures"]:
+            sources.append(attach(_base_source(table_name, raw_columns), table))
 
     return sources
+
+
+def parse_model_relationships(model_dir: str | Path) -> list[dict[str, Any]]:
+    """Parse TMDL relationship blocks from a model directory; missing input yields []."""
+    root = Path(model_dir)
+    definition_dir = root / "definition" if (root / "definition").is_dir() else root
+    if not definition_dir.is_dir():
+        return []
+    relationships_path = definition_dir / "relationships.tmdl"
+    files: list[Path] = []
+    if relationships_path.is_file():
+        files.append(relationships_path)
+    files.extend(
+        path
+        for path in sorted(definition_dir.glob("*.tmdl"), key=lambda p: p.name.casefold())
+        if path.name.casefold() != "relationships.tmdl"
+    )
+
+    relationships: list[dict[str, Any]] = []
+    for path in files:
+        try:
+            lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        except OSError:
+            continue
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            stripped = line.strip()
+            if (
+                _indent(line) == 0
+                and stripped.startswith("relationship")
+                and (len(stripped) == len("relationship") or stripped[len("relationship")] in " \t")
+            ):
+                header = _header_name(line, "relationship")
+                relationship: dict[str, Any] = {
+                    "name": header[0] if header else "",
+                    "from_table": "",
+                    "from_column": "",
+                    "to_table": "",
+                    "to_column": "",
+                    "cross_filter_direction": None,
+                    "is_active": True,
+                }
+                i += 1
+                while i < len(lines):
+                    nxt = lines[i]
+                    if not nxt.strip():
+                        i += 1
+                        continue
+                    if _indent(nxt) == 0:
+                        break
+                    prop = _PROPERTY_RE.match(nxt.strip())
+                    if prop:
+                        key = prop.group(1).casefold()
+                        raw_value = prop.group(2).strip()
+                        value = _property_value(prop.group(2))
+                        if key == "fromtable":
+                            relationship["from_table"] = value
+                        elif key == "fromcolumn":
+                            split = _split_table_column(raw_value)
+                            if split and not relationship["from_table"]:
+                                relationship["from_table"], relationship["from_column"] = split
+                            else:
+                                relationship["from_column"] = value
+                        elif key == "totable":
+                            relationship["to_table"] = value
+                        elif key == "tocolumn":
+                            split = _split_table_column(raw_value)
+                            if split and not relationship["to_table"]:
+                                relationship["to_table"], relationship["to_column"] = split
+                            else:
+                                relationship["to_column"] = value
+                        elif key in {"crossfilteringbehavior", "crossfilterdirection"}:
+                            relationship["cross_filter_direction"] = value or None
+                        elif key == "isactive":
+                            relationship["is_active"] = value.casefold() != "false"
+                    i += 1
+                relationships.append(relationship)
+                continue
+            i += 1
+    return relationships
 
 
 # ---------------------------------------------------------------------------

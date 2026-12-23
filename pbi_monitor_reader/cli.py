@@ -488,6 +488,24 @@ def _run_call(args: argparse.Namespace) -> int:
     return _exit_code_for(payload, bool(getattr(result, "is_error", False)))
 
 
+def _run_pbip(args: argparse.Namespace) -> int:
+    from .pbip import analyze_pbip, diff_pbip_dirs
+
+    if args.action == "analyze":
+        payload = analyze_pbip(args.root)
+    else:
+        if not args.definitions:
+            _emit_error(
+                "invalid_arguments",
+                "pbip diff requires <definitions_dir>",
+                compact=args.compact,
+            )
+            return 2
+        payload = diff_pbip_dirs(args.root, args.definitions)
+    _write(format_payload(payload, args.format, compact=args.compact))
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     from . import __version__
 
@@ -543,6 +561,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "remainder",
         nargs=argparse.REMAINDER,
         help="arguments forwarded to pbi_monitor_reader.kg_build.main",
+    )
+
+    pbip = subparsers.add_parser(
+        "pbip",
+        help="analyze a local .pbip project and diff it against exported model definitions",
+    )
+    pbip.add_argument("action", choices=("analyze", "diff"))
+    pbip.add_argument("root", help="local .pbip folder")
+    pbip.add_argument(
+        "definitions",
+        nargs="?",
+        default=None,
+        help="exported definitions folder (required for diff)",
     )
 
     call = subparsers.add_parser(
@@ -641,6 +672,8 @@ def main(argv: list[str] | None = None) -> int:
             return code if isinstance(code, int) else 2
     if args.command == "call":
         return _run_call(args)
+    if args.command == "pbip":
+        return _run_pbip(args)
     parser.print_help()
     return 2
 

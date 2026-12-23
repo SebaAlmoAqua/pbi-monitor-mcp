@@ -127,12 +127,8 @@ def _basename(path_or_url: str | None) -> str:
     return parts[-1] if parts else text
 
 
-def _definition_sources(dataset: dict[str, Any], definitions_root: Path | None) -> list[dict[str, Any]]:
-    sources = dataset.get("sources")
-    if isinstance(sources, list) and sources:
-        return [item for item in sources if isinstance(item, dict)]
-    if definitions_root is None:
-        return []
+def _model_dirs(dataset: Mapping[str, Any], definitions_root: Path | None) -> list[Path]:
+    """Candidate model definition directories for a dataset (cached path first)."""
     raw_path = dataset.get("definition_path")
     candidates: list[Path] = []
     if isinstance(raw_path, str) and raw_path.strip():
@@ -140,8 +136,16 @@ def _definition_sources(dataset: dict[str, Any], definitions_root: Path | None) 
         candidates.append(candidate)
         # Remap a stale absolute definition_path by its trailing segments.
         parts = candidate.parts
-        if len(parts) >= 2:
+        if definitions_root is not None and len(parts) >= 2:
             candidates.append(definitions_root / parts[-2] / parts[-1])
+    return candidates
+
+
+def _definition_sources(dataset: dict[str, Any], definitions_root: Path | None) -> list[dict[str, Any]]:
+    sources = dataset.get("sources")
+    if isinstance(sources, list) and sources:
+        return [item for item in sources if isinstance(item, dict)]
+    candidates = _model_dirs(dataset, definitions_root)
     if not candidates:
         return []
     try:
@@ -157,6 +161,55 @@ def _definition_sources(dataset: dict[str, Any], definitions_root: Path | None) 
         except Exception:
             continue
     return []
+
+
+def _definition_relationships(
+    dataset: dict[str, Any], definitions_root: Path | None
+) -> list[dict[str, Any]]:
+    candidates = _model_dirs(dataset, definitions_root)
+    if not candidates:
+        return []
+    try:
+        from .fabric.definitions import parse_model_relationships
+    except Exception:
+        return []
+    for candidate in candidates:
+        try:
+            if candidate.is_dir():
+                parsed = parse_model_relationships(candidate)
+                if isinstance(parsed, list):
+                    return [item for item in parsed if isinstance(item, dict)]
+        except Exception:
+            continue
+    return []
+
+
+def _model_column_id(dataset_id: str, table: str, column: str) -> str:
+    return (
+        f"model_column:{_safe_node_part(dataset_id)}:"
+        f"{_safe_node_part(table, 120)}:{_safe_node_part(column, 120)}"
+    )
+
+
+def _measure_id(dataset_id: str, table: str, measure: str) -> str:
+    return (
+        f"measure:{_safe_node_part(dataset_id)}:"
+        f"{_safe_node_part(table, 120)}:{_safe_node_part(measure, 120)}"
+    )
+
+
+_COLUMN_REF_RE = re.compile(
+    r"^(?:'((?:[^']|'')+)'|([^\[]+?))\s*\[\s*([^\]]+?)\s*\]$"
+)
+
+
+def _split_column_ref(ref: str) -> tuple[str, str] | None:
+    match = _COLUMN_REF_RE.match(str(ref or "").strip())
+    if not match:
+        return None
+    table = match.group(1).replace("''", "'") if match.group(1) is not None else match.group(2)
+    column = match.group(3)
+    return (table.strip(), column.strip()) if table and column else None
 
 
 class _GraphCollector:
@@ -295,6 +348,8 @@ def build_graph(
                     detail=str(datasource.get("datasourceType") or "datasource"),
                 )
 
+        measure_nodes: dict[str, str] = {}
+        measure_refs: list[tuple[str, Mapping[str, Any]]] = []
         for source in _definition_sources(dict(dataset), definitions_dir):
             model_table = str(source.get("model_table") or "").strip()
             if not model_table:
@@ -319,6 +374,58 @@ def build_graph(
                 },
             )
             collector.add_edge(ds_node, table_node, "has_table")
+
+            for column in source.get("tmdl_columns") or []:
+                if not isinstance(column, Mapping):
+                    continue
+                column_name = str(column.get("name") or "").strip()
+                if not column_name:
+                    continue
+                column_id = collector.add_node(
+                    _model_column_id(dataset_id, model_table, column_name),
+                    "model_column",
+                    column_name,
+                    summary=(
+                        f"Model column {model_table}[{column_name}] in dataset {dataset_name}"
+                        + (f" (type={column.get('data_type')})" if column.get("data_type") else "")
+                    ),
+                    attributes={
+                        "dataset_id": dataset_id,
+                        "dataset_name": dataset_name,
+                        "table": model_table,
+                        "data_type": str(column.get("data_type") or ""),
+                        "source_column": str(column.get("source_column") or ""),
+                        "is_hidden": str(column.get("is_hidden")),
+                        "expression": str(column.get("expression") or "")[:400],
+                    },
+                )
+                collector.add_edge(table_node, column_id, "has_column")
+
+            for measure in source.get("measures") or []:
+                if not isinstance(measure, Mapping):
+                    continue
+                measure_name = str(measure.get("name") or "").strip()
+                if not measure_name:
+                    continue
+                measure_node = collector.add_node(
+                    _measure_id(dataset_id, model_table, measure_name),
+                    "measure",
+                    measure_name,
+                    summary=(
+                        f"DAX measure {measure_name} on table {model_table} in dataset {dataset_name}"
+                    ),
+                    attributes={
+                        "dataset_id": dataset_id,
+                        "dataset_name": dataset_name,
+                        "table": model_table,
+                        "format_string": str(measure.get("format_string") or ""),
+                        "is_hidden": str(measure.get("is_hidden")),
+                        "expression": str(measure.get("expression") or "")[:600],
+                    },
+                )
+                collector.add_edge(table_node, measure_node, "has_measure")
+                measure_nodes.setdefault(measure_name.casefold(), measure_node)
+                measure_refs.append((measure_node, measure))
 
             if kind == "sql":
                 server = str(source.get("server") or "").strip()
@@ -479,6 +586,56 @@ def build_graph(
                 attributes={"dataset_id": dataset_id, "model_table": model_table, "kind": kind},
             )
             collector.add_edge(table_node, other_id, "reads_from")
+
+        for measure_node, measure in measure_refs:
+            for target_name in measure.get("referenced_measures") or []:
+                target_id = measure_nodes.get(str(target_name).casefold())
+                if target_id and target_id != measure_node:
+                    collector.add_edge(measure_node, target_id, "measure_references")
+            for column_ref in measure.get("referenced_columns") or []:
+                split = _split_column_ref(str(column_ref))
+                if split is None:
+                    continue
+                target_id = _model_column_id(dataset_id, split[0], split[1])
+                if target_id in collector.nodes:
+                    collector.add_edge(measure_node, target_id, "measure_references")
+
+        for relationship in _definition_relationships(dict(dataset), definitions_dir):
+            from_table = str(relationship.get("from_table") or "").strip()
+            from_column = str(relationship.get("from_column") or "").strip()
+            to_table = str(relationship.get("to_table") or "").strip()
+            to_column = str(relationship.get("to_column") or "").strip()
+            if not (from_table and from_column and to_table and to_column):
+                continue
+            label = f"{from_table}[{from_column}] -> {to_table}[{to_column}]"
+            relationship_id = collector.add_node(
+                f"relationship:{_safe_node_part(dataset_id)}:{_safe_node_part(label, 200)}",
+                "relationship",
+                label,
+                summary=(
+                    f"Model relationship {label}"
+                    + (f" ({relationship['cross_filter_direction']})"
+                       if relationship.get("cross_filter_direction") else "")
+                    + ("" if relationship.get("is_active", True) else " [inactive]")
+                ),
+                attributes={
+                    "dataset_id": dataset_id,
+                    "dataset_name": dataset_name,
+                    "from_table": from_table,
+                    "from_column": from_column,
+                    "to_table": to_table,
+                    "to_column": to_column,
+                    "cross_filter_direction": str(relationship.get("cross_filter_direction") or ""),
+                    "is_active": str(bool(relationship.get("is_active", True))),
+                },
+            )
+            for table_name, column_name in (
+                (from_table, from_column),
+                (to_table, to_column),
+            ):
+                column_id = _model_column_id(dataset_id, table_name, column_name)
+                if column_id in collector.nodes:
+                    collector.add_edge(relationship_id, column_id, "relates_columns")
 
     nodes = sorted(collector.nodes.values(), key=lambda item: item.node_id)
     edges = sorted(

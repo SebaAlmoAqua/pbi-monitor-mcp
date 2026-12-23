@@ -21,7 +21,7 @@ MAX_DEPTH_LIMIT = 6
 DEFAULT_MAX_DEPTH = 4
 DEFAULT_MAX_NODES = 200
 MAX_NODES_LIMIT = 300
-HUB_KINDS = frozenset({"workspace", "gateway", "sql_host"})
+HUB_KINDS = frozenset({"workspace", "gateway", "sql_host", "model_column"})
 DEFAULT_HUB_DEGREE_THRESHOLD = 20
 
 

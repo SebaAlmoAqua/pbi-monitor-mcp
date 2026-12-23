@@ -147,7 +147,7 @@ def test_snapshot_write_status_search_neighbors_and_errors(tmp_path):
 
     status = graph_status(manifest)
     assert status["status"] == "ok"
-    assert status["schema_version"] == "1.0"
+    assert status["schema_version"] == "1.1"
     assert status["node_count"] == summary["node_count"]
     assert status["edge_count"] == summary["edge_count"]
     assert status["warning"]
@@ -248,7 +248,7 @@ def test_hub_classification_marks_hub_kinds_and_high_degree_nodes():
         is_hub_node,
     )
 
-    assert HUB_KINDS == frozenset({"workspace", "gateway", "sql_host"})
+    assert HUB_KINDS == frozenset({"workspace", "gateway", "sql_host", "model_column"})
     assert is_hub_node("gateway", 0)
     assert is_hub_node("sql_host", 1)
     assert is_hub_node("workspace", 1)
@@ -401,6 +401,192 @@ def test_write_graph_snapshot_prunes_old_generations(tmp_path):
         assert meta["graph_hash"] == f"{5:x}" + "0" * 63
 
 
+def test_schema_11_new_kinds_round_trip_snapshot_and_query(tmp_path):
+    manifest = _write_schema_11_graph(tmp_path / "graph11")
+    status = graph_status(manifest)
+    assert status["status"] == "ok"
+    assert status["schema_version"] == "1.1"
+    assert status["node_count"] == 4
+    assert status["edge_count"] == 4
+    assert status["counts_by_node_kind"] == {
+        "measure": 1,
+        "model_column": 1,
+        "model_table": 1,
+        "relationship": 1,
+    }
+    assert status["counts_by_edge_kind"] == {
+        "has_column": 1,
+        "has_measure": 1,
+        "measure_references": 1,
+        "relates_columns": 1,
+    }
+
+    search = graph_search(manifest, "Total Amount")
+    assert search["status"] == "ok"
+    assert search["items"][0]["node_id"] == "measure:ds-sql:Sales[Total Amount]"
+    measures = graph_search(manifest, "Total Amount", kind="measure")
+    assert measures["status"] == "ok"
+    assert all(item["kind"] == "measure" for item in measures["items"])
+
+    neighbors = graph_neighbors(
+        manifest,
+        "model_column:ds-sql:Sales[Amount]",
+        direction="in",
+        edge_kind="measure_references",
+    )
+    assert neighbors["status"] == "ok"
+    assert [item["node_id"] for item in neighbors["neighbors"]] == [
+        "measure:ds-sql:Sales[Total Amount]"
+    ]
+    assert neighbors["edges"][0]["impact_forward"] is True
+    assert neighbors["edges"][0]["impact_reverse"] is True
+
+
+def test_readable_schema_versions_keep_1_0_snapshot_readable(tmp_path):
+    from pbi_monitor_reader.kg_model import (
+        READABLE_SCHEMA_VERSIONS,
+        SCHEMA_VERSION,
+    )
+
+    assert SCHEMA_VERSION == "1.1"
+    assert READABLE_SCHEMA_VERSIONS == frozenset({"1.0", "1.1"})
+    out_dir = tmp_path / "graph10"
+    node = GraphNode(node_id="dataset:ds-old", kind="dataset", name="OldDS")
+    edge = GraphEdge(
+        source_id="dataset:ds-old",
+        target_id="workspace:ws-old",
+        kind="belongs_to_workspace",
+    )
+    meta = GraphSnapshotMeta(
+        schema_version="1.0",
+        graph_hash="a" * 64,
+        built_at="2026-12-18T00:00:00Z",
+        source_mode="live",
+        node_count=1,
+        edge_count=1,
+        counts_by_node_kind={"dataset": 1},
+        counts_by_edge_kind={"belongs_to_workspace": 1},
+    )
+    sqlite_path, manifest = write_graph_snapshot(out_dir, [node], [edge], meta)
+    assert sqlite_path.exists()
+    status = graph_status(manifest)
+    assert status["status"] == "ok"
+    assert status["schema_version"] == "1.0"
+    assert status["counts_by_node_kind"] == {"dataset": 1}
+    with open_graph_readonly(manifest) as opened:
+        assert opened is not None
+        _db, resolved_path, opened_meta = opened
+        assert resolved_path == sqlite_path
+        assert opened_meta["schema_version"] == "1.0"
+
+
+def test_graph_impact_model_column_hub_gating(tmp_path):
+    manifest = _write_schema_11_graph(tmp_path / "graph11")
+
+    blocked = graph_impact(
+        manifest, "relationship:ds-sql:RelSalesAmount", mode="both", max_depth=2
+    )
+    assert blocked["status"] == "ok"
+    assert blocked["include_hubs"] is False
+    assert "model_column:ds-sql:Sales[Amount]" in blocked["hub_skipped"]
+    assert "measure:ds-sql:Sales[Total Amount]" not in {
+        node["node_id"] for node in blocked["nodes"]
+    }
+
+    allowed = graph_impact(
+        manifest,
+        "relationship:ds-sql:RelSalesAmount",
+        mode="both",
+        max_depth=2,
+        include_hubs=True,
+    )
+    assert allowed["status"] == "ok"
+    assert allowed["include_hubs"] is True
+    assert allowed["hub_skipped"] == []
+    assert "measure:ds-sql:Sales[Total Amount]" in {
+        node["node_id"] for node in allowed["nodes"]
+    }
+
+
+def test_graph_impact_reaches_dependents_through_new_edge_kinds(tmp_path):
+    manifest = _write_schema_11_graph(tmp_path / "graph11")
+    impact = graph_impact(
+        manifest, "model_column:ds-sql:Sales[Amount]", mode="reverse", max_depth=2
+    )
+    assert impact["status"] == "ok"
+    impact_ids = {node["node_id"] for node in impact["nodes"]}
+    assert "measure:ds-sql:Sales[Total Amount]" in impact_ids
+    assert "relationship:ds-sql:RelSalesAmount" in impact_ids
+    assert "model_table:ds-sql:Sales" in impact_ids
+    edge_kinds = {edge["kind"] for edge in impact["edges"]}
+    assert {"measure_references", "relates_columns", "has_column"} <= edge_kinds
+
+
+def _write_schema_11_graph(out_dir: Path) -> Path:
+    nodes = [
+        GraphNode(node_id="model_table:ds-sql:Sales", kind="model_table", name="Sales"),
+        GraphNode(
+            node_id="model_column:ds-sql:Sales[Amount]",
+            kind="model_column",
+            name="Sales[Amount]",
+        ),
+        GraphNode(
+            node_id="measure:ds-sql:Sales[Total Amount]",
+            kind="measure",
+            name="Sales[Total Amount]",
+        ),
+        GraphNode(
+            node_id="relationship:ds-sql:RelSalesAmount",
+            kind="relationship",
+            name="RelSalesAmount",
+        ),
+    ]
+    edges = [
+        GraphEdge(
+            source_id="model_table:ds-sql:Sales",
+            target_id="model_column:ds-sql:Sales[Amount]",
+            kind="has_column",
+        ),
+        GraphEdge(
+            source_id="model_table:ds-sql:Sales",
+            target_id="measure:ds-sql:Sales[Total Amount]",
+            kind="has_measure",
+        ),
+        GraphEdge(
+            source_id="measure:ds-sql:Sales[Total Amount]",
+            target_id="model_column:ds-sql:Sales[Amount]",
+            kind="measure_references",
+        ),
+        GraphEdge(
+            source_id="relationship:ds-sql:RelSalesAmount",
+            target_id="model_column:ds-sql:Sales[Amount]",
+            kind="relates_columns",
+        ),
+    ]
+    meta = GraphSnapshotMeta(
+        schema_version="1.1",
+        graph_hash="b" * 64,
+        built_at="2026-12-23T00:00:00Z",
+        source_mode="live",
+        node_count=len(nodes),
+        edge_count=len(edges),
+        counts_by_node_kind={
+            "model_table": 1,
+            "model_column": 1,
+            "measure": 1,
+            "relationship": 1,
+        },
+        counts_by_edge_kind={
+            "has_column": 1,
+            "has_measure": 1,
+            "measure_references": 1,
+            "relates_columns": 1,
+        },
+    )
+    _sqlite_path, manifest_path = write_graph_snapshot(out_dir, nodes, edges, meta)
+    return manifest_path
+
+
 def _write_graph(tmp_path: Path) -> Path:
     summary = build_and_write(
         _write_inventory(tmp_path, SAMPLE_INVENTORY), tmp_path / "graph"
@@ -412,3 +598,74 @@ def _write_inventory(tmp_path: Path, inventory: dict) -> Path:
     path = tmp_path / "fabric_inventory.json"
     path.write_text(json.dumps(inventory, ensure_ascii=False), encoding="utf-8")
     return path
+
+
+def test_build_graph_emits_column_measure_and_relationship_nodes(tmp_path):
+    model_dir = tmp_path / "state" / "definitions" / "ds-model" / "DS"
+    tables_dir = model_dir / "definition" / "tables"
+    tables_dir.mkdir(parents=True)
+    (tables_dir / "Fact.tmdl").write_text(
+        "table Fact\n"
+        "\tcolumn A\n\t\tdataType: int64\n\t\tsourceColumn: A\n"
+        "\tcolumn B\n\t\tdataType: int64\n\t\tsourceColumn: B\n"
+        "\tmeasure 'Total A' = SUM(Fact[A])\n"
+        "\tmeasure 'Doble A' = [Total A] * 2\n"
+        "\tpartition Fact = m\n\t\tmode: import\n\t\tsource =\n"
+        '\t\t\tlet Source = Sql.Database("srv.local", "db") in Source\n',
+        encoding="utf-8",
+    )
+    (tables_dir / "Dim.tmdl").write_text(
+        "table Dim\n"
+        "\tcolumn Id\n\t\tdataType: int64\n\t\tsourceColumn: Id\n"
+        "\tpartition Dim = m\n\t\tmode: import\n\t\tsource =\n"
+        '\t\t\tlet Source = Sql.Database("srv.local", "db") in Source\n',
+        encoding="utf-8",
+    )
+    (model_dir / "definition" / "relationships.tmdl").write_text(
+        "relationship rel-fact-dim\n"
+        "\tfromColumn: Fact.B\n"
+        "\ttoColumn: Dim.Id\n",
+        encoding="utf-8",
+    )
+    inventory = {
+        "datasets": [
+            {
+                "workspace_id": "ws1",
+                "workspace_name": "WS",
+                "dataset_id": "ds-model",
+                "dataset_name": "DS",
+                "is_refreshable": True,
+                "reports": [],
+                "datasources": [],
+                "sources": [],
+                "definition_path": str(model_dir),
+            }
+        ]
+    }
+
+    nodes, edges, meta = build_graph(
+        inventory, definitions_root=tmp_path / "state" / "definitions"
+    )
+    by_kind = {}
+    for node in nodes:
+        by_kind.setdefault(node.kind, set()).add(node.name)
+    assert "A" in by_kind["model_column"] and "B" in by_kind["model_column"]
+    assert {"Total A", "Doble A"} <= by_kind["measure"]
+    assert any("Fact[B] -> Dim[Id]" in name for name in by_kind["relationship"])
+
+    def has_edge(source_kind, target_kind, kind):
+        kinds = {node.node_id: node.kind for node in nodes}
+        return any(
+            edge.kind == kind
+            and kinds.get(edge.source_id) == source_kind
+            and kinds.get(edge.target_id) == target_kind
+            for edge in edges
+        )
+
+    assert has_edge("model_table", "model_column", "has_column")
+    assert has_edge("model_table", "measure", "has_measure")
+    assert has_edge("measure", "measure", "measure_references")
+    assert has_edge("measure", "model_column", "measure_references")
+    assert has_edge("relationship", "model_column", "relates_columns")
+    assert meta.schema_version == "1.1"
+    assert meta.counts_by_node_kind["measure"] == 2

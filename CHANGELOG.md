@@ -5,6 +5,30 @@ All notable changes to `pbi-monitor-reader` are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-23
+
+Adds column/measure-level lineage to the Knowledge Graph and a local `.pbip`
+analyzer for model diffs.
+
+### Added
+- TMDL parser now extracts DAX `measures` (`format_string`, `is_hidden`,
+  `referenced_measures`, `referenced_columns`), full `tmdl_columns`
+  (`data_type`, `source_column`, `is_hidden`, computed-column `expression`) and
+  `parse_model_relationships(model_dir)` for `relationships.tmdl` (dotted
+  `Table.Column` form, quoted table names, `crossFilteringBehavior`,
+  `isActive`). Tolerates real TMDL noise (`annotation`, `///`, bare `isHidden`).
+- Knowledge Graph schema `1.1`: new node kinds `model_column`, `measure`,
+  `relationship` and edge kinds `has_column`, `has_measure`,
+  `measure_references`, `relates_columns`; `model_column` is hub-gated. `1.0`
+  snapshots stay readable.
+- `kg_build.py` emits column, measure and relationship nodes with reference
+  edges from parsed definitions (`has_column`, `has_measure`,
+  `measure_references`, `relates_columns`).
+- New stdlib-only read-only `pbip.py`: `analyze_pbip`, `diff_models`,
+  `diff_pbip_dirs` for local `.pbip` projects (semantic model + PBIR report
+  pages/visuals) and diffs against exported Fabric definitions, exposed as
+  `pbi-monitor pbip analyze <root>` and `pbi-monitor pbip diff <root> <definitions>`.
+
 ## [1.0.0] - 2026-12-23
 
 First stable release. Supersedes the standalone `pbi-monitor` v0.1.0 folder;

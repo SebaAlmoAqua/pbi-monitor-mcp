@@ -421,6 +421,54 @@ def test_format_payload_pure_renderers():
     )
 
 
+def test_pbip_analyze_and_diff_subcommands(tmp_path):
+    local = tmp_path / "local"
+    tables_dir = local / "Ventas.SemanticModel" / "definition" / "tables"
+    tables_dir.mkdir(parents=True)
+    (tables_dir / "Sales.tmdl").write_text(
+        "table Sales\n"
+        "\tcolumn Amount\n\t\tdataType: double\n\t\tsourceColumn: Amount\n"
+        "\tmeasure 'Total' = SUM(Sales[Amount])\n"
+        "\tpartition Sales = m\n\t\tmode: import\n\t\tsource =\n"
+        '\t\t\tlet Origen = Sql.Database("srv", "db") in Origen\n',
+        encoding="utf-8",
+    )
+    page_dir = local / "Ventas.Report" / "definition" / "pages" / "page1"
+    page_dir.mkdir(parents=True)
+    (page_dir / "page.json").write_text(
+        json.dumps({"name": "page1", "displayName": "Resumen"}), encoding="utf-8"
+    )
+
+    proc = _run_cli(["--format", "json", "pbip", "analyze", str(local)])
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["schema"] == "pbi.pbip-analysis/v1"
+    assert payload["semantic_models"][0]["name"] == "Ventas"
+    assert payload["reports"][0]["name"] == "Ventas"
+
+    remote = tmp_path / "remote" / "ds1"
+    remote_tables = remote / "definition" / "tables"
+    remote_tables.mkdir(parents=True)
+    (remote_tables / "Sales.tmdl").write_text(
+        "table Sales\n"
+        "\tcolumn Amount\n\t\tdataType: double\n\t\tsourceColumn: Amount\n"
+        "\tcolumn Extra\n\t\tdataType: string\n\t\tsourceColumn: Extra\n"
+        "\tpartition Sales = m\n\t\tmode: import\n\t\tsource =\n"
+        '\t\t\tlet Origen = Sql.Database("srv", "db") in Origen\n',
+        encoding="utf-8",
+    )
+
+    proc = _run_cli(["pbip", "diff", str(local), str(tmp_path / "remote")])
+    assert proc.returncode == 0, proc.stderr
+    diff = json.loads(proc.stdout)
+    assert diff["schema"] == "pbi.pbip-diff/v1"
+    assert diff["tables"]["Sales"]["added_columns"] == ["Extra"]
+    assert diff["tables"]["Sales"]["removed_measures"] == ["Total"]
+
+    missing = _run_cli(["pbip", "diff", str(local)])
+    assert missing.returncode == 2
+
+
 def test_reconfigure_stdio_is_importable_and_idempotent():
     from pbi_monitor_reader.cli import reconfigure_stdio
 

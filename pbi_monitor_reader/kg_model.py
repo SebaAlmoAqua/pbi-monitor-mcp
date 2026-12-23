@@ -9,8 +9,8 @@ from typing import Any
 
 from .incident_memory import graph_db_path, graph_out_dir, pbi_home
 
-SCHEMA_VERSION = "1.0"
-READABLE_SCHEMA_VERSIONS = frozenset({"1.0"})
+SCHEMA_VERSION = "1.1"
+READABLE_SCHEMA_VERSIONS = frozenset({"1.0", "1.1"})
 CONFIDENCE_LEVELS = ("exact", "inferred", "hint")
 
 NODE_KINDS = (
@@ -26,6 +26,9 @@ NODE_KINDS = (
     "pbi_dataset",
     "gateway",
     "other_source",
+    "model_column",
+    "measure",
+    "relationship",
 )
 
 EDGE_KINDS = (
@@ -36,6 +39,10 @@ EDGE_KINDS = (
     "contains_sheet",
     "hosted_on",
     "uses_gateway",
+    "has_column",
+    "has_measure",
+    "measure_references",
+    "relates_columns",
 )
 
 # Direction flags used by impact analysis:
@@ -49,6 +56,10 @@ EDGE_IMPACT_FLAGS: dict[str, dict[str, bool]] = {
     "contains_sheet": {"impact_forward": True, "impact_reverse": True},
     "hosted_on": {"impact_forward": True, "impact_reverse": True},
     "uses_gateway": {"impact_forward": True, "impact_reverse": True},
+    "has_column": {"impact_forward": True, "impact_reverse": True},
+    "has_measure": {"impact_forward": True, "impact_reverse": True},
+    "measure_references": {"impact_forward": True, "impact_reverse": True},
+    "relates_columns": {"impact_forward": True, "impact_reverse": True},
 }
 
 

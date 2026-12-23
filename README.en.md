@@ -130,6 +130,8 @@ pbi-monitor status --format json
 pbi-monitor incidents list --status pending --format json
 pbi-monitor incidents show <case_id>
 pbi-monitor incidents resolve <case_id> --cause <code> --resolution <code> --notes "..."
+pbi-monitor pbip analyze <pbip_folder>
+pbi-monitor pbip diff <pbip_folder> <exported_definitions>
 ```
 
 ## Windows Task Scheduler (recipe)
